@@ -29,6 +29,7 @@ import {
   sanitizeFilename,
   ensureSGFExtension,
   makeUniqueName,
+  ROOT_FOLDER_ID,
 } from './utils';
 import {
   openDatabase,
@@ -136,20 +137,15 @@ export class IndexedDBStorage implements LibraryStorage {
    * writes one entry per name, so the duplicates were dropped on the way out.
    */
   private async addWithUniqueName<T extends LibraryItem>(
-    parentId: LibraryItemId | null,
+    parentId: LibraryItemId,
     desiredName: string,
     build: (uniqueName: string) => T
   ): Promise<T> {
     const store = this.getStoreFromDb('readwrite');
     const committed = transactionDone(store.transaction);
 
-    let siblings: LibraryItem[];
-    if (parentId === null) {
-      const all = await idbRequest<LibraryItem[]>(store.getAll());
-      siblings = all.filter(item => item.parentId === null);
-    } else {
-      siblings = await idbRequest<LibraryItem[]>(store.index('parentId').getAll(parentId));
-    }
+    // ROOT_FOLDER_ID (`''`) is indexed; no special-case scan for root.
+    const siblings = await idbRequest<LibraryItem[]>(store.index('parentId').getAll(parentId));
 
     const item = build(makeUniqueName(desiredName, siblings));
     // Same `store`, so the add rides the transaction the read was issued on.
@@ -183,19 +179,10 @@ export class IndexedDBStorage implements LibraryStorage {
     return updated;
   }
 
-  async getItems(parentId: LibraryItemId | null = null): Promise<LibraryItem[]> {
+  async getItems(parentId: LibraryItemId = ROOT_FOLDER_ID): Promise<LibraryItem[]> {
     await this.ensureInitialized();
     const store = this.getStoreFromDb();
-    const index = store.index('parentId');
-
-    // For root items, we need to filter manually since IndexedDB doesn't index null well
-    let items: LibraryItem[];
-    if (parentId === null) {
-      const allItems = await idbRequest<LibraryItem[]>(store.getAll());
-      items = allItems.filter(item => item.parentId === null);
-    } else {
-      items = await idbRequest<LibraryItem[]>(index.getAll(parentId));
-    }
+    const items = await idbRequest<LibraryItem[]>(store.index('parentId').getAll(parentId));
 
     // Sort: folders first, then by name
     return items.sort((a, b) => {
@@ -221,7 +208,7 @@ export class IndexedDBStorage implements LibraryStorage {
 
   async createFile(options: CreateFileOptions): Promise<LibraryFile> {
     await this.ensureInitialized();
-    const { name, content, parentId = null, validation } = options;
+    const { name, content, parentId = ROOT_FOLDER_ID, validation } = options;
 
     validateSGF(content, validation);
 
@@ -254,7 +241,7 @@ export class IndexedDBStorage implements LibraryStorage {
 
   async createFolder(options: CreateFolderOptions): Promise<LibraryFolder> {
     await this.ensureInitialized();
-    const { name, parentId = null } = options;
+    const { name, parentId = ROOT_FOLDER_ID } = options;
 
     // Get existing items in the parent folder for uniqueness check
     const timestamp = now();
@@ -437,14 +424,15 @@ export class IndexedDBStorage implements LibraryStorage {
     potentialDescendantId: LibraryItemId,
     ancestorId: LibraryItemId
   ): Promise<boolean> {
-    let currentId: LibraryItemId | null = potentialDescendantId;
+    let currentId: LibraryItemId | undefined = potentialDescendantId;
 
+    // ROOT_FOLDER_ID is falsy (`''`), so the walk stops at the library root.
     while (currentId) {
       if (currentId === ancestorId) {
         return true;
       }
       const item = await this.getItem(currentId);
-      currentId = item?.parentId || null;
+      currentId = item?.parentId;
     }
 
     return false;

@@ -22,7 +22,8 @@ const NOT_A_GAME = 'Notes from the club evening';
 interface Planted {
   id: string;
   name: string;
-  parentId?: string | null;
+  /** When omitted, the item is placed in the library root (`''`). */
+  parentId?: string;
   content?: string; // a folder when absent
 }
 
@@ -38,13 +39,13 @@ async function plant(page: Page, items: Planted[]) {
   await page.evaluate(
     planted =>
       new Promise<void>((resolve, reject) => {
-        const open = indexedDB.open('kaya-library', 1);
+        const open = indexedDB.open('kaya-library', 2);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const db = open.result;
           const tx = db.transaction('items', 'readwrite');
           const at = Date.now();
-          for (const { id, name, parentId = null, content } of planted) {
+          for (const { id, name, parentId = '', content } of planted) {
             const base = { id, name, parentId, createdAt: at, updatedAt: at };
             tx.objectStore('items').put(
               content === undefined
@@ -73,7 +74,7 @@ function storedItems(page: Page) {
   return page.evaluate(
     () =>
       new Promise<Array<Planted & { type: string }>>((resolve, reject) => {
-        const open = indexedDB.open('kaya-library', 1);
+        const open = indexedDB.open('kaya-library', 2);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const request = open.result.transaction('items').objectStore('items').getAll();

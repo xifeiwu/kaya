@@ -14,7 +14,7 @@ import {
   LuScissors,
   LuClipboardPaste,
 } from 'react-icons/lu';
-import type { LibraryItem, LibraryItemId } from '@kaya/game-library';
+import { ROOT_FOLDER_ID, type LibraryItem, type LibraryItemId } from '@kaya/game-library';
 import { pasteParentId } from '../../utils/libraryClipboard';
 
 interface ContextMenuState {
@@ -27,7 +27,7 @@ export interface LibraryContextMenuProps {
   contextMenu: ContextMenuState;
   selectedIds: Set<LibraryItemId>;
   onOpen: (item: LibraryItem) => void;
-  onNewFolder: (parentId: string | null) => void;
+  onNewFolder: (parentId: LibraryItemId) => void;
   onStartRename: (item: LibraryItem) => void;
   onBatchDownload: (ids: LibraryItemId[]) => void;
   onBatchDelete: (ids: LibraryItemId[]) => void;
@@ -36,7 +36,7 @@ export interface LibraryContextMenuProps {
   onDownloadFolder: (id: LibraryItemId) => void;
   onCopy: () => void;
   onCut: () => void;
-  onPaste: (parentId: string | null) => void;
+  onPaste: (parentId: LibraryItemId) => void;
   canPaste: boolean;
   onClose: () => void;
 }
@@ -100,7 +100,7 @@ export const LibraryContextMenu: React.FC<LibraryContextMenuProps> = ({
           <div
             className="library-context-menu-item"
             onClick={() => {
-              onNewFolder(null);
+              onNewFolder(ROOT_FOLDER_ID);
               onClose();
             }}
           >
@@ -114,7 +114,7 @@ export const LibraryContextMenu: React.FC<LibraryContextMenuProps> = ({
             label={t('library.paste')}
             disabled={!canPaste}
             onClick={() => {
-              onPaste(null);
+              onPaste(ROOT_FOLDER_ID);
               onClose();
             }}
           />
@@ -130,7 +130,9 @@ export const LibraryContextMenu: React.FC<LibraryContextMenuProps> = ({
             onCut={onCut}
             onPaste={() => onPaste(pasteParentId(contextMenu.item))}
             onPasteToRoot={
-              pasteParentId(contextMenu.item) === null ? undefined : () => onPaste(null)
+              pasteParentId(contextMenu.item) === ROOT_FOLDER_ID
+                ? undefined
+                : () => onPaste(ROOT_FOLDER_ID)
             }
             onClose={onClose}
           />
@@ -194,7 +196,11 @@ export const LibraryContextMenu: React.FC<LibraryContextMenuProps> = ({
                   onCopy={onCopy}
                   onCut={onCut}
                   onPaste={() => onPaste(pasteParentId(item))}
-                  onPasteToRoot={pasteParentId(item) === null ? undefined : () => onPaste(null)}
+                  onPasteToRoot={
+                    pasteParentId(item) === ROOT_FOLDER_ID
+                      ? undefined
+                      : () => onPaste(ROOT_FOLDER_ID)
+                  }
                   onClose={onClose}
                 />
                 <div

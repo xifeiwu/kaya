@@ -17,7 +17,7 @@ import type {
   ImportResult,
   ExportResult,
 } from './types';
-import { normalizeImportedSGFName, validateSGF } from './utils';
+import { normalizeImportedSGFName, ROOT_FOLDER_ID, validateSGF } from './utils';
 
 /**
  * Interface for storage operations needed by ZIP import/export.
@@ -71,7 +71,7 @@ export async function importZipToStorage(
       const parts = folderPath.split('/');
       const folderName = parts[parts.length - 1];
       const parentPath = parts.slice(0, -1).join('/');
-      const parentId = parentPath ? folderMap.get(parentPath) || null : null;
+      const parentId = parentPath ? (folderMap.get(parentPath) ?? ROOT_FOLDER_ID) : ROOT_FOLDER_ID;
 
       try {
         const folder = await storage.createFolder({ name: folderName, parentId });
@@ -100,7 +100,9 @@ export async function importZipToStorage(
         const parts = path.split('/');
         const fileName = parts[parts.length - 1];
         const parentPath = parts.slice(0, -1).join('/');
-        const parentId = parentPath ? folderMap.get(parentPath) || null : null;
+        const parentId = parentPath
+          ? (folderMap.get(parentPath) ?? ROOT_FOLDER_ID)
+          : ROOT_FOLDER_ID;
 
         // A ZIP is how a library is backed up and moved: its entries are
         // library content, which v0.4.18 and earlier stored with parts

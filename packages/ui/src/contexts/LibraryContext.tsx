@@ -13,8 +13,7 @@ import React, {
   useMemo,
   useRef,
 } from 'react';
-import type { LibraryItemId } from '@kaya/game-library';
-import { getLibraryStorage } from '@kaya/game-library';
+import { getLibraryStorage, ROOT_FOLDER_ID, type LibraryItemId } from '@kaya/game-library';
 import type { SgfDefect } from '@kaya/sgf';
 import {
   UnsavedChangesDialog,
@@ -96,7 +95,7 @@ export function LibraryProvider({
 
   // CRUD operations
   const createFolder = useCallback(
-    async (name: string, parentId: LibraryItemId | null = null) => {
+    async (name: string, parentId: LibraryItemId = ROOT_FOLDER_ID) => {
       const storage = getLibraryStorage();
       const folder = await storage.createFolder({ name, parentId });
       await refresh();
@@ -109,7 +108,7 @@ export function LibraryProvider({
   );
 
   const createFile = useCallback(
-    async (name: string, content: string, parentId: LibraryItemId | null = null) => {
+    async (name: string, content: string, parentId: LibraryItemId = ROOT_FOLDER_ID) => {
       const storage = getLibraryStorage();
       const file = await storage.createFile({ name, content, parentId });
       await refresh();
@@ -141,7 +140,7 @@ export function LibraryProvider({
   );
 
   const moveItems = useCallback(
-    async (ids: LibraryItemId[], newParentId: LibraryItemId | null) => {
+    async (ids: LibraryItemId[], newParentId: LibraryItemId) => {
       const storage = getLibraryStorage();
       // Destination may uniquify the name; remember if the open file's stored name changed.
       let loadedFileNewName: string | undefined;
@@ -316,7 +315,7 @@ export function LibraryProvider({
   }, [setLoadedFileId]);
 
   const saveCurrentGame = useCallback(
-    async (name: string, parentId: LibraryItemId | null = null) => {
+    async (name: string, parentId: LibraryItemId = ROOT_FOLDER_ID) => {
       if (!getCurrentGameContent) return null;
       const content = getCurrentGameContent();
       if (!content) return null;

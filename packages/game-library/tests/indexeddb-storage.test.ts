@@ -33,7 +33,7 @@ function sgf(moves: string[] = ['B[aa]'], extra = ''): string {
 let storage: IndexedDBStorage;
 
 /** Names of the items directly inside a folder (or the root), unordered. */
-async function namesIn(parentId: string | null): Promise<string[]> {
+async function namesIn(parentId?: string): Promise<string[]> {
   const items = await storage.getItems(parentId);
   return items.map(item => item.name).sort();
 }
@@ -97,7 +97,7 @@ describe('files', () => {
 
     expect(created.name).toBe('my game.sgf');
     expect(created.type).toBe('file');
-    expect(created.parentId).toBe(null);
+    expect(created.parentId).toBe('');
     expect(created.content).toBe(content);
     expect(created.size).toBe(new Blob([content]).size);
     expect(created.metadata.gameName).toBe('Title');
@@ -118,7 +118,7 @@ describe('files', () => {
         'Invalid SGF content'
       );
     }
-    expect(await storage.getItems(null)).toEqual([]);
+    expect(await storage.getItems()).toEqual([]);
   });
 
   test('accepts a game tree that opens with whitespace', async () => {
@@ -191,13 +191,13 @@ describe('files', () => {
     await storage.deleteItem(created.id);
 
     await expectGone(created.id);
-    expect(await storage.getItems(null)).toEqual([]);
+    expect(await storage.getItems()).toEqual([]);
   });
 
   test('deleting an unknown id is a no-op', async () => {
     await storage.createFile({ name: 'game.sgf', content: sgf() });
     await storage.deleteItem('nope');
-    expect((await storage.getItems(null)).length).toBe(1);
+    expect((await storage.getItems()).length).toBe(1);
   });
 
   test('reports stats over the whole library', async () => {
@@ -233,7 +233,7 @@ describe('folders', () => {
     const corner = await storage.createFolder({ name: 'Corner', parentId: joseki.id });
     await storage.createFile({ name: 'komoku.sgf', content: sgf(), parentId: corner.id });
 
-    expect(await namesIn(null)).toEqual(['Joseki']);
+    expect(await namesIn()).toEqual(['Joseki']);
     expect(await namesIn(joseki.id)).toEqual(['Corner']);
     expect(await namesIn(corner.id)).toEqual(['komoku.sgf']);
     expect((await folder(corner.id)).parentId).toBe(joseki.id);
@@ -243,7 +243,7 @@ describe('folders', () => {
     await storage.createFile({ name: 'aaa.sgf', content: sgf() });
     await storage.createFolder({ name: 'zzz' });
 
-    const items = await storage.getItems(null);
+    const items = await storage.getItems();
     expect(items.map(i => i.type)).toEqual(['folder', 'file']);
   });
 
@@ -305,7 +305,7 @@ describe('name uniqueness', () => {
     const renamed = await storage.renameItem({ itemId: other.id, newName: 'taken.sgf' });
 
     expect(renamed.name).toBe('taken (1).sgf');
-    expect(await namesIn(null)).toEqual(['taken (1).sgf', 'taken.sgf']);
+    expect(await namesIn()).toEqual(['taken (1).sgf', 'taken.sgf']);
   });
 
   test('renaming an item to its own name leaves it alone', async () => {
@@ -410,11 +410,11 @@ describe('moveItem', () => {
 
     await storage.moveItem({ itemId: created.id, newParentId: dir.id });
     expect(await namesIn(dir.id)).toEqual(['game.sgf']);
-    expect(await namesIn(null)).toEqual(['Joseki']);
+    expect(await namesIn()).toEqual(['Joseki']);
 
-    await storage.moveItem({ itemId: created.id, newParentId: null });
+    await storage.moveItem({ itemId: created.id, newParentId: '' });
     expect(await namesIn(dir.id)).toEqual([]);
-    expect(await namesIn(null)).toEqual(['Joseki', 'game.sgf']);
+    expect(await namesIn()).toEqual(['Joseki', 'game.sgf']);
   });
 
   test('renames on arrival when the destination already has that name', async () => {
@@ -433,7 +433,7 @@ describe('moveItem', () => {
     await expect(storage.moveItem({ itemId: dir.id, newParentId: dir.id })).rejects.toThrow(
       'Cannot move a folder into its own descendant'
     );
-    expect((await folder(dir.id)).parentId).toBe(null);
+    expect((await folder(dir.id)).parentId).toBe('');
   });
 
   test('refuses to move a folder into its own descendant', async () => {
@@ -446,7 +446,7 @@ describe('moveItem', () => {
     );
 
     // The tree is intact: nothing was half-moved.
-    expect((await folder(joseki.id)).parentId).toBe(null);
+    expect((await folder(joseki.id)).parentId).toBe('');
     expect((await folder(deep.id)).parentId).toBe(corner.id);
   });
 
@@ -460,7 +460,7 @@ describe('moveItem', () => {
   });
 
   test('moving a missing item throws', async () => {
-    await expect(storage.moveItem({ itemId: 'nope', newParentId: null })).rejects.toThrow(
+    await expect(storage.moveItem({ itemId: 'nope', newParentId: '' })).rejects.toThrow(
       'Item not found'
     );
   });
@@ -520,7 +520,7 @@ describe('folder itemCount', () => {
       parentId: joseki.id,
     });
 
-    await storage.moveItem({ itemId: created.id, newParentId: null });
+    await storage.moveItem({ itemId: created.id, newParentId: '' });
 
     expect((await folder(joseki.id)).itemCount).toBe(0);
   });
@@ -561,7 +561,7 @@ describe('ZIP export and import', () => {
       withDefects: [],
     });
 
-    const rootItems = await storage.getItems(null);
+    const rootItems = await storage.getItems();
     expect(rootItems.map(i => i.name)).toEqual(['Joseki', 'root.sgf']);
     expect((rootItems.find(i => i.name === 'root.sgf') as LibraryFile).content).toBe(rootContent);
 
@@ -589,7 +589,7 @@ describe('ZIP export and import', () => {
 
     expect(imported.imported).toBe(2);
     expect(imported.failed).toBe(0);
-    expect(await namesIn(null)).toEqual(['game (1).sgf', 'game.sgf']);
+    expect(await namesIn()).toEqual(['game (1).sgf', 'game.sgf']);
   });
 
   test('repairs the legacy "game.sgf (1)" spelling instead of dropping it', async () => {
@@ -605,14 +605,12 @@ describe('ZIP export and import', () => {
 
     expect(imported.imported).toBe(3);
     expect(imported.failed).toBe(0);
-    expect(await namesIn(null)).toEqual(['Joseki', 'game (1).sgf', 'game.sgf']);
+    expect(await namesIn()).toEqual(['Joseki', 'game (1).sgf', 'game.sgf']);
 
-    const dir = (await storage.getItems(null)).find(i => i.type === 'folder')!;
+    const dir = (await storage.getItems()).find(i => i.type === 'folder')!;
     expect(await namesIn(dir.id)).toEqual(['ladder (2).sgf']);
 
-    const second = (await storage.getItems(null)).find(
-      i => i.name === 'game (1).sgf'
-    ) as LibraryFile;
+    const second = (await storage.getItems()).find(i => i.name === 'game (1).sgf') as LibraryFile;
     expect(second.metadata.gameName).toBe('Second');
   });
 
@@ -627,7 +625,7 @@ describe('ZIP export and import', () => {
     const imported = await storage.importZip(await zip.generateAsync({ type: 'arraybuffer' }));
 
     expect(imported.imported).toBe(1);
-    const stored = (await storage.getItems(null))[0] as LibraryFile;
+    const stored = (await storage.getItems())[0] as LibraryFile;
     expect(stored.content).toContain('PB[柯洁]');
     expect(stored.content).toContain('CA[UTF-8]');
     expect(stored.content).not.toContain('\uFFFD');
@@ -643,7 +641,7 @@ describe('ZIP export and import', () => {
       id,
       name,
       type: 'file',
-      parentId: null,
+      parentId: '',
       createdAt: at,
       updatedAt: at,
       content,
@@ -661,7 +659,7 @@ describe('ZIP export and import', () => {
     expect(imported.imported).toBe(3);
     expect(imported.failed).toBe(0);
     expect(imported.withDefects.sort()).toEqual(['cut.sgf', 'variation.sgf']);
-    const restored = (await storage.getItems(null)) as LibraryFile[];
+    const restored = (await storage.getItems()) as LibraryFile[];
     expect(Object.fromEntries(restored.map(item => [item.name, item.content]))).toEqual({
       'cut.sgf': cut,
       'good.sgf': good,
@@ -684,7 +682,7 @@ describe('ZIP export and import', () => {
     expect(imported.errors).toEqual([
       expect.objectContaining({ kind: 'sgf', path: expect.stringContaining('empty.sgf') }),
     ]);
-    expect(await namesIn(null)).toEqual(['good.sgf']);
+    expect(await namesIn()).toEqual(['good.sgf']);
   });
 
   test('reports a failure rather than throwing on a corrupt archive', async () => {
@@ -745,7 +743,7 @@ describe('concurrent creates', () => {
 
     const names = created.map(item => item.name).sort();
     expect(new Set(names).size).toBe(3);
-    expect(await namesIn(null)).toEqual(names);
+    expect(await namesIn()).toEqual(names);
     // And the stored records agree with what the calls returned.
     for (const item of created) {
       expect((await file(item.id)).name).toBe(item.name);
@@ -778,7 +776,7 @@ describe('concurrent creates', () => {
     const result = await storage.importZip(archive);
     expect(result.imported).toBe(3);
     expect(result.failed).toBe(0);
-    expect(await storage.getItems(null)).toHaveLength(3);
+    expect(await storage.getItems()).toHaveLength(3);
   });
 });
 
@@ -794,7 +792,7 @@ describe('ZIP export of folders', () => {
     await storage.clear();
     await storage.importZip(archive);
 
-    expect(await namesIn(null)).toEqual(['EmptyDir', 'HasFile']);
+    expect(await namesIn()).toEqual(['EmptyDir', 'HasFile']);
   });
 });
 
@@ -829,5 +827,55 @@ describe('writes that the browser aborts after the request succeeded', () => {
     });
 
     expect((await file(created.id)).content).toBe(sgf(['B[aa]']));
+  });
+});
+
+// ============================================================================
+// Schema migrations
+// ============================================================================
+
+describe('DB upgrades', () => {
+  test('rewrites root parentId null to empty string so the index can find them', async () => {
+    // beforeEach left a v2 DB; plant a v1-shaped store instead.
+    globalThis.indexedDB = new IDBFactory();
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open(DB_NAME, 1);
+      open.onupgradeneeded = () => {
+        const store = open.result.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        store.createIndex('parentId', 'parentId', { unique: false });
+        store.createIndex('type', 'type', { unique: false });
+        store.createIndex('name', 'name', { unique: false });
+        store.createIndex('updatedAt', 'updatedAt', { unique: false });
+      };
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const content = sgf();
+        tx.objectStore(STORE_NAME).put({
+          id: 'legacy-root',
+          name: 'legacy.sgf',
+          type: 'file',
+          parentId: null,
+          createdAt: 1,
+          updatedAt: 1,
+          content,
+          metadata: {},
+          size: content.length,
+        });
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+    });
+
+    storage = new IndexedDBStorage();
+    await storage.initialize();
+
+    const roots = await storage.getItems();
+    expect(roots.map(item => item.id)).toEqual(['legacy-root']);
+    expect(roots[0].parentId).toBe('');
   });
 });

@@ -70,7 +70,8 @@ export function useLibraryFileOps({ refresh, setError }: UseLibraryFileOpsParams
 
         const isDescendantOf = (item: LibraryItem, ancestorId: LibraryItemId): boolean => {
           if (item.parentId === ancestorId) return true;
-          if (item.parentId === null) return false;
+          // Empty string (ROOT_FOLDER_ID) is falsy; stop at the library root.
+          if (!item.parentId) return false;
           const parent = allItems.find(i => i.id === item.parentId);
           return parent ? isDescendantOf(parent, ancestorId) : false;
         };
@@ -148,7 +149,8 @@ export function useLibraryFileOps({ refresh, setError }: UseLibraryFileOpsParams
           const item = itemMap.get(itemId);
           if (!item) return false;
           if (item.parentId === ancestorId) return true;
-          if (item.parentId === null) return false;
+          // Empty string (ROOT_FOLDER_ID) is falsy; stop at the library root.
+          if (!item.parentId) return false;
           return isDescendantOf(item.parentId, ancestorId);
         };
 
@@ -202,10 +204,7 @@ export function useLibraryFileOps({ refresh, setError }: UseLibraryFileOpsParams
   );
 
   const duplicateItems = useCallback(
-    async (
-      ids: LibraryItemId[],
-      destinationParentId?: LibraryItemId | null
-    ): Promise<DuplicateResult> => {
+    async (ids: LibraryItemId[], destinationParentId?: LibraryItemId): Promise<DuplicateResult> => {
       const result = await duplicateLibraryItems(getLibraryStorage(), ids, destinationParentId);
       await refresh();
       return result;

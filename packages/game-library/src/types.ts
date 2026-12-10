@@ -46,8 +46,11 @@ export interface LibraryItemBase {
   name: string;
   /** Item type */
   type: LibraryItemType;
-  /** Parent folder ID (null for root items) */
-  parentId: LibraryItemId | null;
+  /**
+   * Id of the parent folder. Items at the library root use `ROOT_FOLDER_ID`
+   * (`''`), which IndexedDB can index (unlike `null`).
+   */
+  parentId: LibraryItemId;
   /** Creation timestamp */
   createdAt: number;
   /** Last modified timestamp */
@@ -88,7 +91,8 @@ export type SgfValidation = 'strict' | 'tolerant';
 export interface CreateFileOptions {
   name: string;
   content: string;
-  parentId?: LibraryItemId | null;
+  /** Parent folder. Omit, or pass `ROOT_FOLDER_ID`, for the library root. */
+  parentId?: LibraryItemId;
   /** `strict` unless the content was already in a library. */
   validation?: SgfValidation;
 }
@@ -102,13 +106,15 @@ export interface UpdateFileOptions {
 /** Options for creating a new folder */
 export interface CreateFolderOptions {
   name: string;
-  parentId?: LibraryItemId | null;
+  /** Parent folder. Omit, or pass `ROOT_FOLDER_ID`, for the library root. */
+  parentId?: LibraryItemId;
 }
 
 /** Options for moving an item */
 export interface MoveItemOptions {
   itemId: LibraryItemId;
-  newParentId: LibraryItemId | null;
+  /** Destination folder. Pass `ROOT_FOLDER_ID` to move to the library root. */
+  newParentId: LibraryItemId;
 }
 
 /** Options for renaming an item */
@@ -158,8 +164,8 @@ export interface LibraryStorage {
   /** Initialize the storage (create database, etc.) */
   initialize(): Promise<void>;
 
-  /** Get all items in a folder (or root if parentId is null) */
-  getItems(parentId?: LibraryItemId | null): Promise<LibraryItem[]>;
+  /** Get all items in a folder. Omit `parentId`, or pass `ROOT_FOLDER_ID`, for the root. */
+  getItems(parentId?: LibraryItemId): Promise<LibraryItem[]>;
 
   /** Get all items recursively */
   getAllItems(): Promise<LibraryItem[]>;

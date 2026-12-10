@@ -27,14 +27,15 @@ export const copyName = (name: string): string =>
  * counted and the rest still copied, so a folder is never left half-made. It
  * never throws: every failure is in the result.
  *
- * No destination copies beside the source; `null` is the root. The copy is of
- * the library as it was before the paste: a folder pasted into itself or one
- * of its subfolders does not copy its own copy again.
+ * With no destination, each copy sits beside its source. Pass `ROOT_FOLDER_ID`
+ * (or another folder id) to paste into that folder. The copy is of the library
+ * as it was before the paste: a folder pasted into itself or one of its
+ * subfolders does not copy its own copy again.
  */
 export async function duplicateLibraryItems(
   storage: DuplicateStorage,
   ids: readonly LibraryItemId[],
-  destinationParentId?: LibraryItemId | null
+  destinationParentId?: LibraryItemId
 ): Promise<DuplicateResult> {
   const result: DuplicateResult = { copies: [], failures: [] };
   // Everything this paste wrote. Without it, a folder pasted into itself finds
@@ -49,7 +50,7 @@ export async function duplicateLibraryItems(
       return null;
     }
   };
-  const copyFile = async (file: LibraryFile, name: string, parentId: LibraryItemId | null) => {
+  const copyFile = async (file: LibraryFile, name: string, parentId: LibraryItemId) => {
     const copy = await storage.createFile({
       name,
       content: file.content,
@@ -59,7 +60,7 @@ export async function duplicateLibraryItems(
     created.add(copy.id);
     return copy;
   };
-  const createFolder = async (name: string, parentId: LibraryItemId | null) => {
+  const createFolder = async (name: string, parentId: LibraryItemId) => {
     const folder = await storage.createFolder({ name, parentId });
     created.add(folder.id);
     return folder;

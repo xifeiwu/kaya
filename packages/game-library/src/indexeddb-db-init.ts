@@ -5,11 +5,12 @@
  * migrations, and IDBRequest helpers.
  */
 
-import type { LibraryItem } from './types';
-import { getExtension } from './utils';
+import type { LibraryItem, LibraryItemId } from './types';
+import { getExtension, ROOT_FOLDER_ID } from './utils';
 
 export const DB_NAME = 'kaya-library';
-export const DB_VERSION = 1;
+/** v2: root items use `parentId: ROOT_FOLDER_ID` (`''`) instead of `null`, so the index works. */
+export const DB_VERSION = 2;
 export const STORE_NAME = 'items';
 
 // Migration key to track if .sgf extension migration has run
@@ -110,6 +111,8 @@ export function openDatabase(): Promise<IDBDatabase> {
 
       request.onupgradeneeded = event => {
         const db = (event.target as IDBOpenDBRequest).result;
+        const oldVersion = event.oldVersion;
+        const upgradeTx = (event.target as IDBOpenDBRequest).transaction;
 
         // Create object store for library items
         if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -120,6 +123,22 @@ export function openDatabase(): Promise<IDBDatabase> {
           store.createIndex('type', 'type', { unique: false });
           store.createIndex('name', 'name', { unique: false });
           store.createIndex('updatedAt', 'updatedAt', { unique: false });
+        }
+
+        // v1 stored root items with parentId: null. IndexedDB does not index null,
+        // so listing the root had to scan the whole store. Rewrite to ROOT_FOLDER_ID.
+        if (oldVersion > 0 && oldVersion < 2 && upgradeTx) {
+          const store = upgradeTx.objectStore(STORE_NAME);
+          const cursorReq = store.openCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (!cursor) return;
+            const item = cursor.value as LibraryItem & { parentId: LibraryItemId | null };
+            if (item.parentId === null || item.parentId === undefined) {
+              cursor.update({ ...item, parentId: ROOT_FOLDER_ID });
+            }
+            cursor.continue();
+          };
         }
       };
 

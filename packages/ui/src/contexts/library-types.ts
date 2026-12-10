@@ -58,17 +58,13 @@ export interface LibraryContextValue {
   /** Collapse a folder */
   collapseFolder: (id: LibraryItemId) => void;
   /** Create a new folder */
-  createFolder: (name: string, parentId?: LibraryItemId | null) => Promise<LibraryFolder>;
+  createFolder: (name: string, parentId?: LibraryItemId) => Promise<LibraryFolder>;
   /** Create a new file */
-  createFile: (
-    name: string,
-    content: string,
-    parentId?: LibraryItemId | null
-  ) => Promise<LibraryFile>;
+  createFile: (name: string, content: string, parentId?: LibraryItemId) => Promise<LibraryFile>;
   /** Rename an item */
   renameItem: (id: LibraryItemId, newName: string) => Promise<void>;
   /** Move multiple items into the same parent, refreshing the library once */
-  moveItems: (ids: LibraryItemId[], newParentId: LibraryItemId | null) => Promise<void>;
+  moveItems: (ids: LibraryItemId[], newParentId: LibraryItemId) => Promise<void>;
   /** Delete an item */
   deleteItem: (id: LibraryItemId) => Promise<void>;
   /** Delete multiple items */
@@ -79,7 +75,7 @@ export interface LibraryContextValue {
    */
   openFile: (id: LibraryItemId) => Promise<SgfDefect[]>;
   /** Save current game to library */
-  saveCurrentGame: (name: string, parentId?: LibraryItemId | null) => Promise<LibraryFile | null>;
+  saveCurrentGame: (name: string, parentId?: LibraryItemId) => Promise<LibraryFile | null>;
   /** Update file content */
   updateFile: (id: LibraryItemId, content: string) => Promise<void>;
   /** Update the currently loaded file with current game content */
@@ -100,12 +96,13 @@ export interface LibraryContextValue {
   clearLoadedFile: () => void;
   /**
    * Copy items for paste. Without a destination, each copy sits beside its
-   * source under a "(copy)" name. A destination (null is the root) is a paste:
-   * the name is kept, and uniquified only when that folder already has it.
+   * source under a "(copy)" name. With a destination (use `ROOT_FOLDER_ID` for
+   * the library root), the original name is kept and uniquified only if that
+   * folder already has it.
    */
   duplicateItems: (
     ids: LibraryItemId[],
-    destinationParentId?: LibraryItemId | null
+    destinationParentId?: LibraryItemId
   ) => Promise<DuplicateResult>;
   /** Check for unsaved changes and prompt user. Returns true if safe to proceed. */
   checkUnsavedChanges: () => Promise<boolean>;

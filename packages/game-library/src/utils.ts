@@ -7,6 +7,14 @@
 import { parse, parseStrict, parseTolerant, type SgfDefect } from '@kaya/sgf';
 import type { LibraryItem, LibraryItemId, LibraryStats, SGFMetadata, SgfValidation } from './types';
 
+/**
+ * Virtual root folder id. Items at the library root store this as `parentId`.
+ *
+ * IndexedDB does not index `null` keys well, so the sentinel is `''` rather
+ * than `null`. There is no folder row with this id.
+ */
+export const ROOT_FOLDER_ID = '' as const;
+
 /** Generate a unique ID */
 export function generateId(): LibraryItemId {
   return `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;

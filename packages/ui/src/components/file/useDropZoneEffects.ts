@@ -61,7 +61,7 @@ interface UseTauriDragDropParams {
   setFileName: (name: string) => void;
   uploadModel: (file: File) => Promise<void>;
   clearLoadedFile: () => void;
-  createFile: (name: string, content: string, folderId: string | null) => Promise<unknown>;
+  createFile: (name: string, content: string, folderId?: string) => Promise<unknown>;
   importZip: (buffer: ArrayBuffer) => Promise<ImportResult>;
   checkUnsavedChanges: () => Promise<boolean>;
   showToast: (message: string, type: ToastType) => void;
@@ -126,7 +126,7 @@ export function useTauriDragDrop({
           if (filePath.endsWith('.sgf')) {
             const content = decodeSgf(await fs.readFile(filePath));
             const fileName = filePath.split(/[\/\\]/).pop() || 'unknown.sgf';
-            await createFile(fileName, content, null);
+            await createFile(fileName, content);
           } else if (filePath.endsWith('.zip')) {
             const buffer = await fs.readFile(filePath);
             const result = await importZip(buffer.buffer);
