@@ -5,23 +5,68 @@
  * migrations, and IDBRequest helpers.
  */
 
-import type { LibraryItem, LibraryItemId } from './types';
+import type { LibraryContent, LibraryItemMeta, LibraryItemId } from './types';
 import { getExtension, ROOT_FOLDER_ID } from './utils';
 
 export const DB_NAME = 'kaya-library';
-/** v2: root items use `parentId: ROOT_FOLDER_ID` (`''`) instead of `null`, so the index works. */
+/**
+ * v2:
+ * - Root items use `parentId: ROOT_FOLDER_ID` (`''`) instead of `null`.
+ *   IndexedDB does not index null keys, so those rows never appeared in the
+ *   `parentId` index.
+ * - `items` is split into `meta` (metadata) and `contents` (SGF text).
+ *   Listing reads `meta` only; the SGF is read from `contents` when it is needed.
+ */
 export const DB_VERSION = 2;
-export const STORE_NAME = 'items';
+export const META_STORE_NAME = 'meta';
+export const CONTENTS_STORE_NAME = 'contents';
+
+/** v1 store name; removed when the v2 upgrade copies rows into `meta`. */
+const LEGACY_ITEMS_STORE_NAME = 'items';
 
 // Migration key to track if .sgf extension migration has run
 const MIGRATION_KEY = 'kaya-library-sgf-extension-migrated';
 
 /**
- * Get an object store from the database for a transaction.
+ * Get the `meta` object store for a transaction that only touches metadata.
  */
-export function getStore(db: IDBDatabase, mode: IDBTransactionMode = 'readonly'): IDBObjectStore {
-  const transaction = db.transaction(STORE_NAME, mode);
-  return transaction.objectStore(STORE_NAME);
+export function getMetaStore(
+  db: IDBDatabase,
+  mode: IDBTransactionMode = 'readonly'
+): IDBObjectStore {
+  const transaction = db.transaction(META_STORE_NAME, mode);
+  return transaction.objectStore(META_STORE_NAME);
+}
+
+/**
+ * Get the `contents` object store for a transaction that only touches SGF text.
+ */
+export function getContentsStore(
+  db: IDBDatabase,
+  mode: IDBTransactionMode = 'readonly'
+): IDBObjectStore {
+  const transaction = db.transaction(CONTENTS_STORE_NAME, mode);
+  return transaction.objectStore(CONTENTS_STORE_NAME);
+}
+
+/**
+ * Open meta + contents in one transaction. Prefer this when both stores must
+ * change together; keep `transaction` for `transactionDone`.
+ */
+export function getStores(
+  db: IDBDatabase,
+  mode: IDBTransactionMode = 'readonly'
+): {
+  meta: IDBObjectStore;
+  contents: IDBObjectStore;
+  transaction: IDBTransaction;
+} {
+  const transaction = db.transaction([META_STORE_NAME, CONTENTS_STORE_NAME], mode);
+  return {
+    meta: transaction.objectStore(META_STORE_NAME),
+    contents: transaction.objectStore(CONTENTS_STORE_NAME),
+    transaction,
+  };
 }
 
 /**
@@ -54,6 +99,61 @@ export function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+}
+
+function ensureStores(db: IDBDatabase): void {
+  if (!db.objectStoreNames.contains(META_STORE_NAME)) {
+    const store = db.createObjectStore(META_STORE_NAME, { keyPath: 'id' });
+    store.createIndex('parentId', 'parentId', { unique: false });
+    store.createIndex('type', 'type', { unique: false });
+    store.createIndex('name', 'name', { unique: false });
+    store.createIndex('updatedAt', 'updatedAt', { unique: false });
+  }
+  if (!db.objectStoreNames.contains(CONTENTS_STORE_NAME)) {
+    db.createObjectStore(CONTENTS_STORE_NAME, { keyPath: 'id' });
+  }
+}
+
+/**
+ * v1→v2: copy every `items` row into `meta` (+ `contents` when SGF still sits
+ * on the row), fix root `parentId`, then drop `items`.
+ *
+ * Must stay on `upgradeTx` without awaiting non-IDB work, or the transaction
+ * can commit before the getAll finishes.
+ */
+function splitItemsStore(upgradeTx: IDBTransaction): void {
+  const db = upgradeTx.db;
+  if (!db.objectStoreNames.contains(LEGACY_ITEMS_STORE_NAME)) {
+    return;
+  }
+
+  const items = upgradeTx.objectStore(LEGACY_ITEMS_STORE_NAME);
+  const meta = upgradeTx.objectStore(META_STORE_NAME);
+  const contents = upgradeTx.objectStore(CONTENTS_STORE_NAME);
+  const allReq = items.getAll();
+  allReq.onsuccess = () => {
+    const rows = allReq.result as Array<
+      LibraryItemMeta & {
+        parentId: LibraryItemId | null;
+        content?: string;
+      }
+    >;
+    for (const raw of rows) {
+      const parentId =
+        raw.parentId === null || raw.parentId === undefined ? ROOT_FOLDER_ID : raw.parentId;
+
+      if (raw.type === 'file' && typeof raw.content === 'string') {
+        const row: LibraryContent = { id: raw.id, sgf: raw.content };
+        contents.put(row);
+        const { content: _removed, ...rest } = raw;
+        meta.put({ ...rest, parentId });
+      } else {
+        const { content: _removed, ...rest } = raw;
+        meta.put({ ...rest, parentId });
+      }
+    }
+    db.deleteObjectStore(LEGACY_ITEMS_STORE_NAME);
+  };
 }
 
 /**
@@ -114,31 +214,10 @@ export function openDatabase(): Promise<IDBDatabase> {
         const oldVersion = event.oldVersion;
         const upgradeTx = (event.target as IDBOpenDBRequest).transaction;
 
-        // Create object store for library items
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        ensureStores(db);
 
-          // Indexes for efficient querying
-          store.createIndex('parentId', 'parentId', { unique: false });
-          store.createIndex('type', 'type', { unique: false });
-          store.createIndex('name', 'name', { unique: false });
-          store.createIndex('updatedAt', 'updatedAt', { unique: false });
-        }
-
-        // v1 stored root items with parentId: null. IndexedDB does not index null,
-        // so listing the root had to scan the whole store. Rewrite to ROOT_FOLDER_ID.
         if (oldVersion > 0 && oldVersion < 2 && upgradeTx) {
-          const store = upgradeTx.objectStore(STORE_NAME);
-          const cursorReq = store.openCursor();
-          cursorReq.onsuccess = () => {
-            const cursor = cursorReq.result;
-            if (!cursor) return;
-            const item = cursor.value as LibraryItem & { parentId: LibraryItemId | null };
-            if (item.parentId === null || item.parentId === undefined) {
-              cursor.update({ ...item, parentId: ROOT_FOLDER_ID });
-            }
-            cursor.continue();
-          };
+          splitItemsStore(upgradeTx);
         }
       };
 
@@ -169,8 +248,8 @@ export async function migrateSgfExtensions(db: IDBDatabase): Promise<void> {
     return;
   }
 
-  const store = getStore(db, 'readwrite');
-  const items = await idbRequest<LibraryItem[]>(store.getAll());
+  const metaStore = getMetaStore(db, 'readwrite');
+  const items = await idbRequest<LibraryItemMeta[]>(metaStore.getAll());
 
   let migrated = 0;
   for (const item of items) {
@@ -179,7 +258,7 @@ export async function migrateSgfExtensions(db: IDBDatabase): Promise<void> {
       if (ext !== '.sgf') {
         // Add .sgf extension
         item.name = `${item.name}.sgf`;
-        const writeStore = getStore(db, 'readwrite');
+        const writeStore = getMetaStore(db, 'readwrite');
         await idbRequest(writeStore.put(item));
         migrated++;
       }
