@@ -22,6 +22,7 @@ import {
   DB_NAME,
   DB_VERSION,
   META_STORE_NAME,
+  PARENT_NAME_INDEX,
 } from '../src/indexeddb-db-init';
 import type { LibraryFile, LibraryFolder, LibraryItemMeta } from '../src/types';
 
@@ -899,6 +900,93 @@ describe('DB upgrades', () => {
     expect('content' in roots[0]).toBe(false);
     expect(await sgfText('legacy-root')).toBe(sgf());
     expect(await storage.getAnalyses('legacy-root')).toEqual([]);
+  });
+
+  test('v1→v2: renames sibling name collisions before unique parentId_name', async () => {
+    globalThis.indexedDB = new IDBFactory();
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open(DB_NAME, 1);
+      open.onupgradeneeded = () => {
+        const store = open.result.createObjectStore('items', { keyPath: 'id' });
+        store.createIndex('parentId', 'parentId', { unique: false });
+        store.createIndex('type', 'type', { unique: false });
+        store.createIndex('name', 'name', { unique: false });
+        store.createIndex('updatedAt', 'updatedAt', { unique: false });
+      };
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('items', 'readwrite');
+        const content = sgf();
+        const items = tx.objectStore('items');
+        items.put({
+          id: 'keep',
+          name: 'dupe.sgf',
+          type: 'file',
+          parentId: null,
+          createdAt: 1,
+          updatedAt: 1,
+          content,
+          metadata: {},
+          size: content.length,
+        });
+        items.put({
+          id: 'rename',
+          name: 'dupe.sgf',
+          type: 'file',
+          parentId: null,
+          createdAt: 2,
+          updatedAt: 2,
+          content,
+          metadata: {},
+          size: content.length,
+        });
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+    });
+
+    storage = new IndexedDBStorage();
+    await storage.initialize();
+
+    const roots = await storage.getItems();
+    expect(
+      roots.map(r => ({ id: r.id, name: r.name })).sort((a, b) => a.id.localeCompare(b.id))
+    ).toEqual([
+      { id: 'keep', name: 'dupe.sgf' },
+      { id: 'rename', name: 'dupe (1).sgf' },
+    ]);
+
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open(DB_NAME, DB_VERSION);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const meta = db.transaction(META_STORE_NAME).objectStore(META_STORE_NAME);
+        expect(meta.indexNames.contains(PARENT_NAME_INDEX)).toBe(true);
+        expect(meta.index(PARENT_NAME_INDEX).unique).toBe(true);
+        db.close();
+        resolve();
+      };
+    });
+  });
+
+  test('fresh DB has unique parentId_name index', async () => {
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open(DB_NAME, DB_VERSION);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const meta = db.transaction(META_STORE_NAME).objectStore(META_STORE_NAME);
+        expect(meta.indexNames.contains(PARENT_NAME_INDEX)).toBe(true);
+        expect(meta.index(PARENT_NAME_INDEX).unique).toBe(true);
+        db.close();
+        resolve();
+      };
+    });
   });
 });
 

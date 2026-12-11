@@ -6,7 +6,7 @@
  */
 
 import type { LibraryContent, LibraryItemMeta, LibraryItemId } from './types';
-import { getExtension, ROOT_FOLDER_ID } from './utils';
+import { getExtension, makeUniqueName, ROOT_FOLDER_ID } from './utils';
 
 export const DB_NAME = 'kaya-library';
 /**
@@ -16,12 +16,17 @@ export const DB_NAME = 'kaya-library';
  *   `parentId` index.
  * - `items` is split into `meta` (metadata) and `contents` (SGF text).
  *   Listing reads `meta` only; the SGF is read from `contents` when it is needed.
+ * - Add unique compound index `parentId_name` on `meta` (`['parentId', 'name']`)
+ *   to enforce one name per parent folder (including root).
  * - Per-model analysis lives in `analyses` (not embedded in SGF text in the library).
  */
 export const DB_VERSION = 2;
 export const META_STORE_NAME = 'meta';
 export const CONTENTS_STORE_NAME = 'contents';
 export const ANALYSES_STORE_NAME = 'analyses';
+
+/** Compound unique index: one name per parent folder (including root). */
+export const PARENT_NAME_INDEX = 'parentId_name';
 
 /** v1 store name; removed when the v2 upgrade copies rows into `meta`. */
 const LEGACY_ITEMS_STORE_NAME = 'items';
@@ -135,7 +140,30 @@ export function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-function ensureStores(db: IDBDatabase): void {
+/**
+ * v1→v2 on `upgradeTx`, in this order:
+ *
+ * 1. Split the v1 store `items` into `meta` and `contents`. Add `analyses`
+ *    for analysis results.
+ *    - `content` moves to the `contents` store.
+ *    - Other properties move to the `meta` store.
+ *    - `analyses`: per-model analysis results. Key `['fileId', 'modelId']`,
+ *      index `fileId`.
+ *
+ * 2. Changes in store `meta`:
+ *    - Change `parentId` from `null` / `undefined` to `ROOT_FOLDER_ID` so it
+ *      is indexable.
+ *    - Add the unique index `parentId_name` on `['parentId', 'name']` to
+ *      enforce one name per parent folder (including root). Deduplicate items
+ *      with the same name in the same parent folder before adding the index,
+ *      to avoid ConstraintError.
+ *
+ * Do not await non-IDB work here, or `upgradeTx` can commit before `getAll`
+ * finishes.
+ */
+function migrateV1ToV2(upgradeTx: IDBTransaction): void {
+  const db = upgradeTx.db;
+
   if (!db.objectStoreNames.contains(META_STORE_NAME)) {
     const store = db.createObjectStore(META_STORE_NAME, { keyPath: 'id' });
     store.createIndex('parentId', 'parentId', { unique: false });
@@ -152,23 +180,22 @@ function ensureStores(db: IDBDatabase): void {
     });
     analyses.createIndex('fileId', 'fileId', { unique: false });
   }
-}
 
-/**
- * v1→v2: copy every `items` row into `meta` (+ `contents` when SGF still sits
- * on the row), fix root `parentId`, then drop `items`.
- *
- * Must stay on `upgradeTx` without awaiting non-IDB work, or the transaction
- * can commit before the getAll finishes.
- */
-function splitItemsStore(upgradeTx: IDBTransaction): void {
-  const db = upgradeTx.db;
+  const meta = upgradeTx.objectStore(META_STORE_NAME);
+
+  const ensureParentNameIndex = () => {
+    if (meta.indexNames.contains(PARENT_NAME_INDEX)) {
+      return;
+    }
+    meta.createIndex(PARENT_NAME_INDEX, ['parentId', 'name'], { unique: true });
+  };
+
   if (!db.objectStoreNames.contains(LEGACY_ITEMS_STORE_NAME)) {
+    ensureParentNameIndex();
     return;
   }
 
   const items = upgradeTx.objectStore(LEGACY_ITEMS_STORE_NAME);
-  const meta = upgradeTx.objectStore(META_STORE_NAME);
   const contents = upgradeTx.objectStore(CONTENTS_STORE_NAME);
   const allReq = items.getAll();
   allReq.onsuccess = () => {
@@ -178,21 +205,40 @@ function splitItemsStore(upgradeTx: IDBTransaction): void {
         content?: string;
       }
     >;
+
+    const byParent = new Map<LibraryItemId, typeof rows>();
     for (const raw of rows) {
       const parentId =
         raw.parentId === null || raw.parentId === undefined ? ROOT_FOLDER_ID : raw.parentId;
-
-      if (raw.type === 'file' && typeof raw.content === 'string') {
-        const row: LibraryContent = { id: raw.id, sgf: raw.content };
-        contents.put(row);
-        const { content: _removed, ...rest } = raw;
-        meta.put({ ...rest, parentId });
+      const row = { ...raw, parentId };
+      const list = byParent.get(parentId);
+      if (list) {
+        list.push(row);
       } else {
-        const { content: _removed, ...rest } = raw;
-        meta.put({ ...rest, parentId });
+        byParent.set(parentId, [row]);
       }
     }
+
+    for (const siblings of byParent.values()) {
+      siblings.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const kept: LibraryItemMeta[] = [];
+      for (const item of siblings) {
+        const { content, ...metaFields } = item;
+        const metaRow: LibraryItemMeta = {
+          ...metaFields,
+          name: makeUniqueName(item.name, kept, item.id),
+        };
+        meta.put(metaRow);
+        if (item.type === 'file' && typeof content === 'string') {
+          const row: LibraryContent = { id: item.id, sgf: content };
+          contents.put(row);
+        }
+        kept.push(metaRow);
+      }
+    }
+
     db.deleteObjectStore(LEGACY_ITEMS_STORE_NAME);
+    ensureParentNameIndex();
   };
 }
 
@@ -250,14 +296,11 @@ export function openDatabase(): Promise<IDBDatabase> {
       };
 
       request.onupgradeneeded = event => {
-        const db = (event.target as IDBOpenDBRequest).result;
         const oldVersion = event.oldVersion;
         const upgradeTx = (event.target as IDBOpenDBRequest).transaction;
 
-        ensureStores(db);
-
-        if (oldVersion > 0 && oldVersion < 2 && upgradeTx) {
-          splitItemsStore(upgradeTx);
+        if (upgradeTx && oldVersion < 2) {
+          migrateV1ToV2(upgradeTx);
         }
       };
 
