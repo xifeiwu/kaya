@@ -1,4 +1,5 @@
 import { ANALYSIS_ENGINE_VERSION, type AnalysisResult, type MoveSuggestion } from '@kaya/ai-engine';
+import type { KayaAnalysisData } from '@kaya/game-library';
 import type { SGFNodeData } from '@kaya/sgf';
 import type { GameTree, GameTreeNode } from '@kaya/gametree';
 import {
@@ -9,38 +10,7 @@ import {
 } from './gameCache';
 import type { SGFProperty } from '../types/game';
 
-/**
- * Kaya Analysis Data Structure (JSON format for SGF)
- * Short keys to minimize file size.
- */
-export interface KayaAnalysisData {
-  /** Win Rate (0.0 to 1.0) */
-  w: number;
-  /** Score Lead (points, + for Black) */
-  s: number;
-  /** Visits (total simulations) - Optional for raw NN */
-  v?: number;
-  /** Moves (Suggestions) */
-  m: Array<{
-    /** Move coordinate (e.g., "Q16") */
-    m: string;
-    /** Probability (Policy) */
-    p: number;
-    /** Win Rate for this move (Optional) */
-    w?: number;
-    /** Score Lead for this move (Optional) */
-    s?: number;
-    /** Visits for this move (Optional) */
-    v?: number;
-  }>;
-  /** Ownership (Optional: Compressed string) */
-  o?: string;
-  /**
-   * ANALYSIS_ENGINE_VERSION that computed the values. Absent: 1, every KA
-   * saved before 0.5.0.
-   */
-  e?: number;
-}
+export type { KayaAnalysisData };
 
 /**
  * Property key for Kaya Analysis
@@ -90,10 +60,8 @@ function decodeOwnership(encoded: string): number[] {
   return result;
 }
 
-/**
- * Serialize AnalysisResult to compressed JSON string
- */
-export function serializeAnalysis(result: AnalysisResult): string {
+/** Short-key payload for SGF `KA` / library `analyses` (no JSON yet). */
+export function toKayaAnalysisData(result: AnalysisResult): KayaAnalysisData {
   const data: KayaAnalysisData = {
     w: Number(result.winRate.toFixed(4)),
     s: Number(result.scoreLead.toFixed(2)),
@@ -110,7 +78,6 @@ export function serializeAnalysis(result: AnalysisResult): string {
     data.v = result.visits;
   }
 
-  // Add quantized ownership if available
   if (result.ownership && result.ownership.length > 0) {
     data.o = encodeOwnership(result.ownership);
   }
@@ -119,7 +86,44 @@ export function serializeAnalysis(result: AnalysisResult): string {
   // not pass its values for this engine's.
   data.e = result.engineVersion ?? ANALYSIS_ENGINE_VERSION;
 
-  return JSON.stringify(data);
+  return data;
+}
+
+/**
+ * Serialize AnalysisResult to compressed JSON string
+ */
+export function serializeAnalysis(result: AnalysisResult): string {
+  return JSON.stringify(toKayaAnalysisData(result));
+}
+
+/** Rebuild an AnalysisResult from short-key data (KA JSON or analyses store). */
+export function analysisFromKayaData(
+  data: KayaAnalysisData,
+  currentTurn: 'B' | 'W'
+): AnalysisResult {
+  const moveSuggestions: MoveSuggestion[] = data.m.map(m => ({
+    move: m.m,
+    probability: m.p,
+    ...(m.w != null ? { winRate: m.w } : {}),
+    ...(m.s != null ? { scoreLead: m.s } : {}),
+    ...(m.v != null ? { visits: m.v } : {}),
+  }));
+
+  const result: AnalysisResult = {
+    winRate: data.w,
+    scoreLead: data.s,
+    visits: data.v,
+    currentTurn,
+    moveSuggestions,
+    // Shown, but answers a request only when this engine version wrote it.
+    engineVersion: data.e ?? 1,
+  };
+
+  if (data.o) {
+    result.ownership = decodeOwnership(data.o);
+  }
+
+  return result;
 }
 
 /**
@@ -127,32 +131,7 @@ export function serializeAnalysis(result: AnalysisResult): string {
  */
 export function parseAnalysis(json: string, currentTurn: 'B' | 'W'): AnalysisResult | null {
   try {
-    const data: KayaAnalysisData = JSON.parse(json);
-
-    const moveSuggestions: MoveSuggestion[] = data.m.map(m => ({
-      move: m.m,
-      probability: m.p,
-      ...(m.w != null ? { winRate: m.w } : {}),
-      ...(m.s != null ? { scoreLead: m.s } : {}),
-      ...(m.v != null ? { visits: m.v } : {}),
-    }));
-
-    const result: AnalysisResult = {
-      winRate: data.w,
-      scoreLead: data.s,
-      visits: data.v,
-      currentTurn, // Caller must provide this as it's not stored in the JSON (inferred from node)
-      moveSuggestions,
-      // Shown, but answers a request only when this engine version wrote it.
-      engineVersion: data.e ?? 1,
-    };
-
-    // Restore ownership if present
-    if (data.o) {
-      result.ownership = decodeOwnership(data.o);
-    }
-
-    return result;
+    return analysisFromKayaData(JSON.parse(json) as KayaAnalysisData, currentTurn);
   } catch (e) {
     console.warn('Failed to parse Kaya Analysis data:', e);
     return null;

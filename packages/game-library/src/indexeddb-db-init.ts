@@ -16,10 +16,12 @@ export const DB_NAME = 'kaya-library';
  *   `parentId` index.
  * - `items` is split into `meta` (metadata) and `contents` (SGF text).
  *   Listing reads `meta` only; the SGF is read from `contents` when it is needed.
+ * - Per-model analysis lives in `analyses` (not embedded in SGF text in the library).
  */
 export const DB_VERSION = 2;
 export const META_STORE_NAME = 'meta';
 export const CONTENTS_STORE_NAME = 'contents';
+export const ANALYSES_STORE_NAME = 'analyses';
 
 /** v1 store name; removed when the v2 upgrade copies rows into `meta`. */
 const LEGACY_ITEMS_STORE_NAME = 'items';
@@ -53,7 +55,7 @@ export function getContentsStore(
  * Open meta + contents in one transaction. Prefer this when both stores must
  * change together; keep `transaction` for `transactionDone`.
  */
-export function getStores(
+export function getMetaContentsStores(
   db: IDBDatabase,
   mode: IDBTransactionMode = 'readonly'
 ): {
@@ -67,6 +69,38 @@ export function getStores(
     contents: transaction.objectStore(CONTENTS_STORE_NAME),
     transaction,
   };
+}
+
+/**
+ * Open meta + contents + analyses. Use for delete/clear (and any write that
+ * must keep the three stores aligned).
+ */
+export function getLibraryStores(
+  db: IDBDatabase,
+  mode: IDBTransactionMode = 'readonly'
+): {
+  meta: IDBObjectStore;
+  contents: IDBObjectStore;
+  analyses: IDBObjectStore;
+  transaction: IDBTransaction;
+} {
+  const transaction = db.transaction(
+    [META_STORE_NAME, CONTENTS_STORE_NAME, ANALYSES_STORE_NAME],
+    mode
+  );
+  return {
+    meta: transaction.objectStore(META_STORE_NAME),
+    contents: transaction.objectStore(CONTENTS_STORE_NAME),
+    analyses: transaction.objectStore(ANALYSES_STORE_NAME),
+    transaction,
+  };
+}
+
+export function getAnalysesStore(
+  db: IDBDatabase,
+  mode: IDBTransactionMode = 'readonly'
+): IDBObjectStore {
+  return db.transaction(ANALYSES_STORE_NAME, mode).objectStore(ANALYSES_STORE_NAME);
 }
 
 /**
@@ -111,6 +145,12 @@ function ensureStores(db: IDBDatabase): void {
   }
   if (!db.objectStoreNames.contains(CONTENTS_STORE_NAME)) {
     db.createObjectStore(CONTENTS_STORE_NAME, { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains(ANALYSES_STORE_NAME)) {
+    const analyses = db.createObjectStore(ANALYSES_STORE_NAME, {
+      keyPath: ['fileId', 'modelId'],
+    });
+    analyses.createIndex('fileId', 'fileId', { unique: false });
   }
 }
 

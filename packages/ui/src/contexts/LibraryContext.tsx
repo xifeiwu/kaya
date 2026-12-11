@@ -27,6 +27,8 @@ import { useTranslation } from 'react-i18next';
 import { useToast } from '../components/ui/Toast';
 import { idsMovableTo, renameInList, reparentItems } from '../utils/libraryItemsPatch';
 import { openStoredGame, storedGameSave } from '../utils/storedGame';
+import { useHydrateLibraryAnalyses, usePersistLibraryGame } from './useLibraryAnalysisPersistence';
+import { stripKaFromSgf } from '../utils/libraryAnalyses';
 
 export type { LibraryContextValue, LibraryProviderProps };
 
@@ -53,6 +55,8 @@ export function LibraryProvider({
     }
     return null;
   });
+  const persistLibraryGame = usePersistLibraryGame();
+  useHydrateLibraryAnalyses(loadedFileId);
 
   // Unsaved changes dialog state
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
@@ -110,7 +114,12 @@ export function LibraryProvider({
   const createFile = useCallback(
     async (name: string, content: string, parentId: LibraryItemId = ROOT_FOLDER_ID) => {
       const storage = getLibraryStorage();
-      const file = await storage.createFile({ name, content, parentId });
+      // Strip KA so contents stays game-only (analyses live in the analyses store).
+      // Do not flush the in-memory analysis cache here: createFile is also used for
+      // import while another game may be open, and that cache belongs to the open
+      // game. Persist/hydrate analyses only on save/open of that game.
+      const plain = stripKaFromSgf(content);
+      const file = await storage.createFile({ name, content: plain, parentId });
       await refresh();
       if (parentId) {
         expandFolder(parentId);
@@ -229,14 +238,26 @@ export function LibraryProvider({
     }
 
     // A collection keeps its other games as stored, damaged or not, so the
-    // text is checked as stored content.
-    await storage.updateFile(loadedFileId, storedGameSave(stored, content), {
+    // text is checked as stored content. Analyses go to the analyses store;
+    // KA is stripped from what lands in contents. Game text + analysis commit
+    // in one transaction when persistence is on.
+    const merged = storedGameSave(stored, content);
+    const { plain, analysis } = await persistLibraryGame(merged);
+    await storage.updateFile(loadedFileId, plain, {
       validation: 'tolerant',
+      analysis,
     });
     await refresh();
     onSaveComplete?.();
     return true;
-  }, [loadedFileId, getCurrentGameContent, refresh, setLoadedFileId, onSaveComplete]);
+  }, [
+    loadedFileId,
+    getCurrentGameContent,
+    refresh,
+    setLoadedFileId,
+    onSaveComplete,
+    persistLibraryGame,
+  ]);
 
   // Unsaved changes dialog helpers
   const showUnsavedChangesDialog = useCallback(
@@ -327,14 +348,28 @@ export function LibraryProvider({
       const content = getCurrentGameContent();
       if (!content) return null;
 
-      const file = await createFile(name, content, parentId);
-      if (file) {
-        setLoadedFileId(file.id);
-        onSaveComplete?.();
+      // Strip KA and build analyses before createFile so import-style createFile
+      // (no analysis flush) stays safe, while "save current game" can commit
+      // plain text + analysis in one transaction.
+      const { plain, analysis } = await persistLibraryGame(content);
+      const storage = getLibraryStorage();
+      const file = await storage.createFile({ name, content: plain, parentId, analysis });
+      await refresh();
+      if (parentId) {
+        expandFolder(parentId);
       }
+      setLoadedFileId(file.id);
+      onSaveComplete?.();
       return file;
     },
-    [getCurrentGameContent, createFile, setLoadedFileId, onSaveComplete]
+    [
+      getCurrentGameContent,
+      persistLibraryGame,
+      refresh,
+      expandFolder,
+      setLoadedFileId,
+      onSaveComplete,
+    ]
   );
 
   const updateFile = useCallback(
