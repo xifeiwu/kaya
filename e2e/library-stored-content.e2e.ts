@@ -22,7 +22,8 @@ const NOT_A_GAME = 'Notes from the club evening';
 interface Planted {
   id: string;
   name: string;
-  parentId?: string | null;
+  /** When omitted, the item is placed in the library root (`''`). */
+  parentId?: string;
   content?: string; // a folder when absent
 }
 
@@ -38,23 +39,29 @@ async function plant(page: Page, items: Planted[]) {
   await page.evaluate(
     planted =>
       new Promise<void>((resolve, reject) => {
-        const open = indexedDB.open('kaya-library', 1);
+        const open = indexedDB.open('kaya-library', 2);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const db = open.result;
-          const tx = db.transaction('items', 'readwrite');
+          const tx = db.transaction(['meta', 'contents'], 'readwrite');
           const at = Date.now();
-          for (const { id, name, parentId = null, content } of planted) {
+          for (const { id, name, parentId = '', content } of planted) {
             const base = { id, name, parentId, createdAt: at, updatedAt: at };
-            tx.objectStore('items').put(
-              content === undefined
-                ? {
-                    ...base,
-                    type: 'folder',
-                    itemCount: planted.filter(i => i.parentId === id).length,
-                  }
-                : { ...base, type: 'file', content, metadata: {}, size: content.length }
-            );
+            if (content === undefined) {
+              tx.objectStore('meta').put({
+                ...base,
+                type: 'folder',
+                itemCount: planted.filter(i => i.parentId === id).length,
+              });
+            } else {
+              tx.objectStore('meta').put({
+                ...base,
+                type: 'file',
+                metadata: {},
+                size: content.length,
+              });
+              tx.objectStore('contents').put({ id, sgf: content });
+            }
           }
           tx.oncomplete = () => {
             db.close();
@@ -68,20 +75,33 @@ async function plant(page: Page, items: Planted[]) {
   await page.reload();
 }
 
-/** Every record of the library database. */
+/** Every library item, with file SGF joined from the `contents` store. */
 function storedItems(page: Page) {
   return page.evaluate(
     () =>
       new Promise<Array<Planted & { type: string }>>((resolve, reject) => {
-        const open = indexedDB.open('kaya-library', 1);
+        const open = indexedDB.open('kaya-library', 2);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
-          const request = open.result.transaction('items').objectStore('items').getAll();
-          request.onsuccess = () => {
-            open.result.close();
-            resolve(request.result);
+          const db = open.result;
+          const tx = db.transaction(['meta', 'contents'], 'readonly');
+          const metasReq = tx.objectStore('meta').getAll();
+          const contentsReq = tx.objectStore('contents').getAll();
+          tx.oncomplete = () => {
+            const byId = new Map(
+              (contentsReq.result as Array<{ id: string; sgf: string }>).map(row => [
+                row.id,
+                row.sgf,
+              ])
+            );
+            db.close();
+            resolve(
+              (metasReq.result as Array<Planted & { type: string }>).map(item =>
+                item.type === 'file' ? { ...item, content: byId.get(item.id) } : item
+              )
+            );
           };
-          request.onerror = () => reject(request.error);
+          tx.onerror = () => reject(tx.error);
         };
       })
   );
@@ -135,9 +155,9 @@ test.describe('Library content stored by an earlier version', () => {
     await expect(row(page, 'Old games (copy)')).toBeVisible();
 
     const items = await storedItems(page);
-    const inside = (name: string, parent: string | null) =>
+    const inside = (name: string, parent: string) =>
       items.filter(item => item.parentId === parent && item.name === name);
-    const [copy] = inside('Old games (copy)', null);
+    const [copy] = inside('Old games (copy)', '');
     const copied = items.filter(item => item.parentId === copy.id);
     expect(Object.fromEntries(copied.map(item => [item.name, item.content ?? 'folder']))).toEqual({
       'cut.sgf': CUT,

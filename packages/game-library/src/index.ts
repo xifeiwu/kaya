@@ -7,6 +7,7 @@
 export * from './types';
 export * from './utils';
 export { IndexedDBStorage } from './indexeddb-storage';
+export type { ZipImportOptions, ZipExportOptions } from './indexeddb-zip-operations';
 
 import { IndexedDBStorage } from './indexeddb-storage';
 import type { LibraryStorage } from './types';
@@ -23,6 +24,30 @@ export function getLibraryStorage(): LibraryStorage {
     storageInstance = new IndexedDBStorage();
   }
   return storageInstance;
+}
+
+/**
+ * Close and drop the singleton. Dev HMR and full reloads must not leave the
+ * previous `IDBDatabase` open — orphaned `contents` readonly txs block every
+ * later `readwrite` on meta/contents/analyses (see chrome://indexeddb-internals).
+ */
+export function resetLibraryStorage(): void {
+  if (storageInstance && storageInstance instanceof IndexedDBStorage) {
+    storageInstance.close();
+  }
+  storageInstance = null;
+}
+
+if (typeof import.meta !== 'undefined' && import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    resetLibraryStorage();
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    resetLibraryStorage();
+  });
 }
 
 /**
