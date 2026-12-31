@@ -104,9 +104,3 @@ user-upload `{displayName}-{hash12}`, and the older filename
 `name.quant.onnx`. A save writes the canonical key and drops those alias
 rows, except a predefined `mid`. Values with no `mid` still stay in
 `contents` until a save stores them under the current model.
-
-## Links
-
-- [Library IndexedDB refactor](2026-12-10-library-db-refactor.md)
-- Supersedes [Library model ids are the analysis keys](2026-12-29-model-id-matches-analysis-id.md)
-  and [User-upload model ids are the file hash](2026-12-30-user-upload-id-is-file-hash.md)
