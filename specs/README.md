@@ -101,5 +101,6 @@ link forward to the replacement. Don't delete history.
 | 2026-12-05 | [Linux desktop says it runs on the CPU, and what a Linux GPU would take](2026-12-05-linux-native-gpu.md)    | shipped    |
 | 2026-12-05 | [Linux x86_64 reaches the GPU through WebGPU on Dawn](2026-12-05-linux-webgpu-ep.md)                        | shipped    |
 | 2026-12-10 | [Library IndexedDB refactor](2026-12-10-library-db-refactor.md)                                             | reference  |
-| 2026-12-29 | [Library model ids are the analysis keys](2026-12-29-model-id-matches-analysis-id.md)                       | shipped    |
-| 2026-12-30 | [User-upload model ids are the file hash](2026-12-30-user-upload-id-is-file-hash.md)                        | shipped    |
+| 2026-12-29 | [Library model ids are the analysis keys](2026-12-29-model-id-matches-analysis-id.md)                       | superseded |
+| 2026-12-30 | [User-upload model ids are the file hash](2026-12-30-user-upload-id-is-file-hash.md)                        | superseded |
+| 2026-12-31 | [Unify model ids](2026-12-31-unify-model-id.md)                                                             | shipped    |

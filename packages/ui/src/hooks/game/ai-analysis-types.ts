@@ -3,7 +3,7 @@ import { MAX_VISITS } from '../../components/ai/mcts-visits-presets';
 import { Vertex } from '@kaya/goboard';
 import { isTauriApp } from '@kaya/platform';
 import type { ModelQuantization, StoredModelMetadata } from '../../services/modelStorage';
-import { CATALOG_NETWORK_NAME, catalogModelId } from '../../services/modelIds';
+import { PREDEFINED_NETWORK_NAME, predefinedModelId } from '../../services/modelIds';
 
 const AI_SETTINGS_STORAGE_KEY = 'kaya-ai-settings';
 
@@ -64,7 +64,7 @@ export interface QuantizationVariant {
 // point at this network.
 export const BASE_MODELS: BaseModelDefinition[] = [
   {
-    name: CATALOG_NETWORK_NAME,
+    name: PREDEFINED_NETWORK_NAME,
     displayName: 'kata1-b28c512nbt-s12043M',
     descriptionKey: 'aiConfig.latestCheckpointDescription',
     recommended: true,
@@ -107,10 +107,10 @@ export const QUANTIZATION_OPTIONS: QuantizationVariant[] = [
 // Older installs still have `katago-latest*` keys; lookups go through
 // `modelStorageLookupIds`.
 export function getModelId(quantization: ModelQuantization): string {
-  return catalogModelId(quantization);
+  return predefinedModelId(quantization);
 }
 
-// One catalog row per precision. `name` is the KataGo network name so it
+// One predefined row per precision. `name` is the KataGo network name so it
 // lines up with katagotraining.org; `displayName` is the short label, with a
 // precision suffix on fp16 / uint8. Which precision to prefer is a property
 // of the host, decided at runtime (`useAutoPick` / `pickQuantization`).

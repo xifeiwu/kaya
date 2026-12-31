@@ -15,7 +15,7 @@ import { analysisCacheKeyAt, reconstructAnalysisState, type BoardDimensions } fr
 import type { ModelQuantization } from '../services/modelStorage';
 import {
   canonicalModelId,
-  catalogModelId,
+  predefinedModelId,
   isUserUploadHashId,
   legacyUserUploadId,
   modelStorageLookupIds,
@@ -25,8 +25,8 @@ import { hashLibraryPositionKey } from './librarySgfPositionHash';
 import { analysisFromKayaData, toKayaAnalysisData } from './sgfAnalysis';
 
 /**
- * Previous analyses-store / KA `mid` for a network + precision.
- * Catalog rows use the same string as the library id; user uploads used
+ * Legacy analyses-store / KA `mid` for a network + precision.
+ * Predefined rows use the same string as the storage id; user uploads used
  * this filename shape, then `{displayName}-{hash12}`, before the id became
  * the file hash.
  */
@@ -95,7 +95,7 @@ export async function hydrateAnalysisCacheForModel(
   if (isStale?.()) return 0;
 
   const found = new Map<string, AnalysisResult>();
-  // Later keys are aliases: apply them first so the current id wins.
+  // Later keys are aliases: apply them first so the canonical id wins.
   for (const record of records.reverse()) {
     for (const node of tree.listNodes()) {
       const key = analysisCacheKeyAt(tree, node.id, dimensions, komi);
@@ -138,8 +138,8 @@ function resolveAnalysisModelId(options: {
 }
 
 /**
- * Analyses-store keys for the selected library model: the current storage
- * id, then catalog aliases, a previous user-upload `{displayName}-{hash12}`
+ * Analyses-store keys for the selected library model: the canonical storage
+ * id, then predefined aliases, a previous user-upload `{displayName}-{hash12}`
  * key, and the pre-id `name.quant.onnx` filename mid.
  */
 export function analysisModelLookupIds(model: {
@@ -154,7 +154,7 @@ export function analysisModelLookupIds(model: {
   const add = (id: AnalysisModelId | null | undefined) => {
     if (id && !ids.includes(id)) ids.push(id);
   };
-  // Catalog rows also store a file hash; that hash is not the analysis key.
+  // Predefined rows also store a file hash; that hash is not the analysis key.
   if (model.isUserModel || isUserUploadHashId(model.id)) {
     const userHash = model.hash ?? (isUserUploadHashId(model.id) ? model.id : null);
     add(userHash);
@@ -169,8 +169,8 @@ export function analysisModelLookupIds(model: {
 }
 
 /**
- * Alias analysis keys that a save may drop. A catalog id is never dropped:
- * uploading the catalog ONNX as a custom model used to share that `mid`.
+ * Legacy analysis keys that a save may drop. A predefined id is never dropped:
+ * uploading the predefined ONNX as a custom model used to share that `mid`.
  */
 export function legacyAnalysisModelIds(model: {
   id: string;
@@ -186,8 +186,8 @@ export function legacyAnalysisModelIds(model: {
       : isUserUploadHashId(model.id)
         ? model.id
         : canonicalModelId(model.id);
-  const catalogIds = new Set(
-    (['fp32', 'fp16', 'uint8'] as const).map(quantization => catalogModelId(quantization))
+  const predefinedIds = new Set(
+    (['fp32', 'fp16', 'uint8'] as const).map(quantization => predefinedModelId(quantization))
   );
-  return analysisModelLookupIds(model).filter(id => id !== current && !catalogIds.has(id));
+  return analysisModelLookupIds(model).filter(id => id !== current && !predefinedIds.has(id));
 }

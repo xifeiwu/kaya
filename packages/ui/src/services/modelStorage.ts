@@ -57,8 +57,8 @@ export async function sha256Base64Url(buffer: ArrayBuffer): Promise<string> {
 
 export interface StoredModelMetadata {
   /**
-   * Library storage id. Catalog rows use `{name}.{quantization}.onnx`.
-   * User uploads use the file SHA-256 (`hash`). Older catalog installs may
+   * Library storage id. Predefined rows use `{name}.{quantization}.onnx`.
+   * User uploads use the file SHA-256 (`hash`). Older predefined installs may
    * still have `katago-latest*` keys; older uploads may still have
    * `{displayName}-{hash12}`. Readers go through the lookup helpers.
    */
@@ -78,7 +78,7 @@ export interface StoredModelMetadata {
   /** Short label. Precision variants append FP16 / INT8; a user upload shows its filename without `.onnx`. */
   displayName: string;
   description: string;
-  /** Byte size once the file is on disk. The catalog leaves this unset. */
+  /** Byte size once the file is stored or on disk. A predefined row leaves this unset until download. */
   size?: number;
   date?: number;
   isUserModel?: boolean;
@@ -141,8 +141,8 @@ async function loadModelDataExact(id: string): Promise<ArrayBuffer | null> {
 }
 
 /**
- * Storage keys for `id`: the matching library row's current id and aliases,
- * or the catalog aliases when metadata has no such row.
+ * Storage keys for `id`: the matching library row's canonical id and aliases,
+ * or the predefined aliases when metadata has no such row.
  */
 export async function resolveModelLookupIds(id: string): Promise<string[]> {
   const row = findStoredModel(await loadModelLibrary(), id);
@@ -150,7 +150,7 @@ export async function resolveModelLookupIds(id: string): Promise<string[]> {
 }
 
 /**
- * Load model data from IndexedDB. Tries the current id, then aliases, so a
+ * Load model data from IndexedDB. Tries the canonical id, then aliases, so a
  * download stored under `katago-latest-*` or an upload stored under
  * `{displayName}-{hash12}` still loads.
  */
@@ -175,7 +175,7 @@ async function deleteModelDataExact(id: string): Promise<void> {
 }
 
 /**
- * Delete model data from IndexedDB, including catalog and user-upload aliases.
+ * Delete model data from IndexedDB, including predefined and user-upload aliases.
  */
 export async function deleteModelData(id: string): Promise<void> {
   for (const key of await resolveModelLookupIds(id)) {

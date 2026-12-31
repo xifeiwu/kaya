@@ -5,6 +5,7 @@ import {
   deleteLegacyModelData,
   loadModelLibrary,
   saveModelLibrary,
+  loadSelectedModelId,
   saveSelectedModelId,
   getStoredModelIds,
   parseModelFilename,
@@ -14,18 +15,23 @@ import {
 import { type AIModel, type AIModelEntry } from '../../types/game';
 import { isTauriApp } from '@kaya/platform';
 import {
-  canonicalLibraryModelId,
+  canonicalStorageId,
   canonicalizeStoredLibrary,
-  modelCacheIdFromStorageId,
+  diskIdFromStorageId,
   modelLookupIdsForRow,
+  modelStorageLookupIds,
 } from '../../services/modelIds';
 import {
-  deleteDiskCachedModel,
-  deleteLegacyDiskCachedModel,
-  diskCachedModelForRow,
-  listDiskCachedModels,
-} from '../../services/modelDiskCache';
-import { loadModelLibraryState } from './loadModelLibraryState';
+  claimDiskIds,
+  claimDiskIdsForRow,
+  deleteDiskModel,
+  deleteLegacyDiskModel,
+  diskModelForRow,
+  diskModelForStorageId,
+  listDiskModels,
+  type DiskModel,
+} from '../../services/modelDisk';
+import { PREDEFINED_MODELS } from './ai-analysis-types';
 
 function storedHasLookupIds(storedIds: string[], lookupIds: readonly string[]): boolean {
   return lookupIds.some(key => storedIds.includes(key));
@@ -53,9 +59,102 @@ export function useModelLibrary() {
   useEffect(() => {
     const initModelLibrary = async () => {
       try {
-        const { library, selectedId } = await loadModelLibraryState();
+        // Predefined aliases and previous user-upload ids are rewritten to
+        // the canonical storage id here. Bytes and disk files stay under
+        // their old keys until a later write.
+        const loadedMetadata = canonicalizeStoredLibrary(await loadModelLibrary());
+        if (loadedMetadata.changed) await saveModelLibrary(loadedMetadata.rows);
+        const storedMetadata = loadedMetadata.rows;
+        const storedIds = await getStoredModelIds();
+        const savedSelectedId = await loadSelectedModelId();
+        const diskModels = await listDiskModels();
+
+        // Disk entries claimed by a known model; whatever is left over is a
+        // model whose IndexedDB metadata is gone but whose bytes are still here.
+        const claimedDiskIds = new Set<string>();
+        const onDisk = (id: string): DiskModel | undefined => {
+          const entry = diskModelForStorageId(diskModels, id);
+          if (entry) claimDiskIds(claimedDiskIds, diskModels, id);
+          return entry;
+        };
+        const onDiskRow = (row: StoredModelMetadata): DiskModel | undefined => {
+          const entry = diskModelForRow(diskModels, row);
+          if (entry) claimDiskIdsForRow(claimedDiskIds, diskModels, row);
+          return entry;
+        };
+
+        // Build library from predefined models + stored user models
+        const library: AIModelEntry[] = [];
+
+        // Add predefined models
+        for (const preset of PREDEFINED_MODELS) {
+          const storedMeta = storedMetadata.find(m => m.id === preset.id);
+          const disk = onDisk(preset.id);
+          const isDownloaded =
+            storedHasLookupIds(storedIds, modelStorageLookupIds(preset.id)) || disk !== undefined;
+
+          library.push({
+            ...preset,
+            isDownloaded,
+            size: storedMeta?.size ?? disk?.size,
+            date: storedMeta?.date ?? disk?.modified,
+            hash: storedMeta?.hash,
+          });
+        }
+
+        // Add user-uploaded models
+        const userModels = storedMetadata.filter(m => m.isUserModel);
+        for (const userModel of userModels) {
+          const disk = onDiskRow(userModel);
+          const isDownloaded =
+            storedHasLookupIds(storedIds, modelLookupIdsForRow(userModel)) || disk !== undefined;
+          if (isDownloaded) {
+            library.push({
+              ...userModel,
+              // A row saved before displayName existed kept the whole filename in `name`.
+              ...(userModel.displayName ? {} : parseModelFilename(userModel.name)),
+              size: userModel.size ?? disk?.size,
+              date: userModel.date ?? disk?.modified,
+              isDownloaded: true,
+              isUserModel: true,
+            });
+          }
+        }
+
+        // Recover models that only exist on disk. Their disk id is all we
+        // have left of the original name, so it doubles as the display name.
+        for (const [diskId, disk] of diskModels) {
+          if (claimedDiskIds.has(diskId)) continue;
+          library.push({
+            id: diskId,
+            name: diskId,
+            displayName: diskId,
+            description: '',
+            size: disk.size,
+            date: disk.modified,
+            isDownloaded: true,
+            isUserModel: true,
+          });
+        }
+
         setModelLibrary(library);
-        if (selectedId) setSelectedModelIdState(selectedId);
+
+        // Predefined aliases and a previous user-upload id map onto the canonical storage id.
+        const migratedId = savedSelectedId
+          ? canonicalStorageId(savedSelectedId, storedMetadata)
+          : null;
+        if (migratedId && library.some(m => m.id === migratedId && m.isDownloaded)) {
+          setSelectedModelIdState(migratedId);
+          await saveSelectedModelId(migratedId);
+        } else {
+          // Default to the first downloaded model.
+          const defaultModel = library.find(m => m.isDownloaded);
+          if (defaultModel) {
+            setSelectedModelIdState(defaultModel.id);
+            await saveSelectedModelId(defaultModel.id);
+          }
+        }
+
         setIsModelLoaded(true);
       } catch (err) {
         console.error('[AI:Download] Failed to initialize model library:', err);
@@ -134,22 +233,22 @@ export function useModelLibrary() {
             // Rust downloads to a temp file and returns the path
             tempPath = await invoke<string>('download_file', { url: model.url });
 
-            // Disk cache is the source of truth on Tauri — skip the IndexedDB
+            // Disk model is the source of truth on Tauri — skip the IndexedDB
             // mirror (would re-read $APPDATA via plugin-fs, rejected on Linux, #103).
-            const modelCacheId = modelCacheIdFromStorageId(id);
+            const diskId = diskIdFromStorageId(id);
             const cacheResult = await invoke<{ path: string; size: number; hash: string }>(
               'onnx_cache_downloaded_file',
-              { tempPath, modelId: modelCacheId }
+              { tempPath, modelId: diskId }
             );
             downloadedSize = cacheResult.size;
             hash = cacheResult.hash;
-            await deleteLegacyDiskCachedModel(id);
+            await deleteLegacyDiskModel(id);
           } finally {
             unlisten();
           }
         } else {
           // Web environment: Direct download from Hugging Face (CORS enabled).
-          // Browser users need the bytes in IndexedDB (no native disk cache).
+          // Browser users need the bytes in IndexedDB (no native disk model).
           let response: Response;
           try {
             console.log(`[ModelDownload] Downloading: ${model.url}`);
@@ -263,20 +362,20 @@ export function useModelLibrary() {
       try {
         // Delete data from IndexedDB storage (browser local storage)
         await deleteModelData(id);
-        await deleteDiskCachedModel(id);
+        await deleteDiskModel(id);
 
         // The stored row describes the bytes that are now gone (size, date,
-        // hash), so it goes for a catalog model too: a hash left behind would
+        // hash), so it goes for a predefined model too: a hash left behind would
         // make a later upload of the same file select a model that is not there.
         const storedMetadata = canonicalizeStoredLibrary(await loadModelLibrary()).rows;
-        const deletedId = canonicalLibraryModelId(id, storedMetadata);
+        const deletedId = canonicalStorageId(id, storedMetadata);
         await saveModelLibrary(storedMetadata.filter(m => m.id !== deletedId));
 
         const model = modelLibrary.find(m => m.id === id);
         if (model?.isUserModel) {
           setModelLibrary(prev => prev.filter(m => m.id !== id));
         } else {
-          // A catalog model stays listed, ready to download again.
+          // A predefined model stays listed, ready to download again.
           setModelLibrary(prev =>
             prev.map(m =>
               m.id === id
@@ -322,7 +421,7 @@ export function useModelLibrary() {
         const [loadedMetadata, storedIds, diskModels] = await Promise.all([
           loadModelLibrary(),
           getStoredModelIds(),
-          listDiskCachedModels(),
+          listDiskModels(),
         ]);
         const storedMetadata = canonicalizeStoredLibrary(loadedMetadata).rows;
         // A stored row can outlive its bytes (the browser evicted them, the
@@ -330,10 +429,10 @@ export function useModelLibrary() {
         // is the copy already stored; `initModelLibrary` applies the same test.
         const hasBytes = (row: StoredModelMetadata) =>
           storedHasLookupIds(storedIds, modelLookupIdsForRow(row)) ||
-          diskCachedModelForRow(diskModels, row) !== undefined;
+          diskModelForRow(diskModels, row) !== undefined;
         const existing = storedMetadata.find(m => m.hash === hash && hasBytes(m));
         if (existing) {
-          const selectedId = canonicalLibraryModelId(existing.id, storedMetadata);
+          const selectedId = canonicalStorageId(existing.id, storedMetadata);
           setSelectedModelIdState(selectedId);
           await saveSelectedModelId(selectedId);
           return;

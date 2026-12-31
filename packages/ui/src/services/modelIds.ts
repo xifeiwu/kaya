@@ -1,36 +1,39 @@
 /**
- * Library model ids, and the aliases that still name the same bytes.
+ * Storage ids, disk ids, and the aliases that still name the same bytes.
  *
- * Catalog rows use `name.quant.onnx`. User uploads use the file's SHA-256
+ * Predefined rows use `name.quant.onnx`. User uploads use the file's SHA-256
  * (base64url, no padding) — the same string as `StoredModelMetadata.hash`.
  * Both are also the analysis store key and the SGF `KA` `mid`.
  *
- * Lookups try the current id first, then older keys, so bytes, disk files
+ * A disk id is the storage id with characters outside `[a-zA-Z0-9-_]` folded
+ * to `_`, so it is a legal file stem under the desktop models directory.
+ *
+ * Lookups try the canonical id first, then legacy keys, so bytes, disk files
  * and analysis written under a previous id keep working until a later write
  * replaces them:
- * - catalog: `katago-latest*`, `katago-strongest*`
+ * - predefined: `katago-latest*`, `katago-strongest*`
  * - user upload: `{displayName}-{hash12}`, and the filename `mid`
  *   (`name.quant.onnx`) from before the storage id was the analysis key
  */
 
 import type { ModelQuantization, StoredModelMetadata } from './modelStorage';
 
-/** KataGo network shipped in the catalog. */
-export const CATALOG_NETWORK_NAME = 'kata1-b28c512nbt-s12043015936-d5616446734';
+/** KataGo network shipped as a predefined model. */
+export const PREDEFINED_NETWORK_NAME = 'kata1-b28c512nbt-s12043015936-d5616446734';
 
-/** Catalog storage id for one precision: `{network}.{quantization}.onnx`. */
-export function catalogModelId(quantization: ModelQuantization): string {
-  return `${CATALOG_NETWORK_NAME}.${quantization}.onnx`;
+/** Canonical storage id for one precision of a predefined model: `{network}.{quantization}.onnx`. */
+export function predefinedModelId(quantization: ModelQuantization): string {
+  return `${PREDEFINED_NETWORK_NAME}.${quantization}.onnx`;
 }
 
-/** Old catalog storage ids → current catalog ids. */
-const LEGACY_CATALOG_IDS: Record<string, string> = {
-  'katago-latest': catalogModelId('fp32'),
-  'katago-latest-fp16': catalogModelId('fp16'),
-  'katago-latest-quant': catalogModelId('uint8'),
-  'katago-strongest': catalogModelId('fp32'),
-  'katago-strongest-fp16': catalogModelId('fp16'),
-  'katago-strongest-quant': catalogModelId('uint8'),
+/** Legacy predefined storage ids → canonical predefined ids. */
+const LEGACY_PREDEFINED_IDS: Record<string, string> = {
+  'katago-latest': predefinedModelId('fp32'),
+  'katago-latest-fp16': predefinedModelId('fp16'),
+  'katago-latest-quant': predefinedModelId('uint8'),
+  'katago-strongest': predefinedModelId('fp32'),
+  'katago-strongest-fp16': predefinedModelId('fp16'),
+  'katago-strongest-quant': predefinedModelId('uint8'),
 };
 
 /** SHA-256 as base64url without padding is always 43 characters. */
@@ -42,7 +45,7 @@ export function isUserUploadHashId(id: string): boolean {
 }
 
 /**
- * Previous user-upload storage id. `displayName` is the filename without
+ * Legacy user-upload storage id. `displayName` is the filename without
  * `.onnx`; `hash` is the full SHA-256 base64url string.
  */
 export function legacyUserUploadId(displayName: string, hash: string): string {
@@ -55,15 +58,15 @@ function displayNameOf(row: StoredModelMetadata): string {
   return base.replace(/\.onnx$/i, '') || base;
 }
 
-/** Current library id for a stored row. User rows without a hash keep `id`. */
+/** Canonical storage id for a stored row. User rows without a hash keep `id`. */
 export function canonicalStoredModelId(row: StoredModelMetadata): string {
   if (row.isUserModel) return row.hash ?? row.id;
   return canonicalModelId(row.id);
 }
 
-/** Current catalog id for a stored id; user-upload ids pass through. */
+/** Canonical predefined id for a stored id; user-upload ids pass through. */
 export function canonicalModelId(id: string): string {
-  return LEGACY_CATALOG_IDS[id] ?? id;
+  return LEGACY_PREDEFINED_IDS[id] ?? id;
 }
 
 function addId(ids: string[], id: string | null | undefined): void {
@@ -71,26 +74,26 @@ function addId(ids: string[], id: string | null | undefined): void {
 }
 
 /**
- * The library row `id` names: current id, file hash, or a previous
- * user-upload / catalog key.
+ * The library row `id` names: canonical storage id, file hash, or a legacy
+ * user-upload / predefined key.
  */
 export function findStoredModel(
   rows: readonly StoredModelMetadata[],
   id: string
 ): StoredModelMetadata | undefined {
-  const catalog = canonicalModelId(id);
+  const canonical = canonicalModelId(id);
   return rows.find(row => {
-    if (row.id === id || row.id === catalog || row.hash === id) return true;
+    if (row.id === id || row.id === canonical || row.hash === id) return true;
     if (!row.isUserModel || !row.hash) return false;
     return legacyUserUploadId(displayNameOf(row), row.hash) === id;
   });
 }
 
 /**
- * Map a stored selection onto the current id. Catalog aliases need only
- * `id`; a user upload's previous `{displayName}-{hash12}` needs the row.
+ * Map a stored selection onto the canonical storage id. Predefined aliases
+ * need only `id`; a user upload's legacy `{displayName}-{hash12}` needs the row.
  */
-export function canonicalLibraryModelId(id: string, rows: readonly StoredModelMetadata[]): string {
+export function canonicalStorageId(id: string, rows: readonly StoredModelMetadata[]): string {
   const row = findStoredModel(rows, id);
   if (row) return canonicalStoredModelId(row);
   return canonicalModelId(id);
@@ -98,19 +101,19 @@ export function canonicalLibraryModelId(id: string, rows: readonly StoredModelMe
 
 /**
  * Ids that name the same stored model: the canonical id, then any legacy
- * catalog ids. A user-upload hash has no alias in this list — callers that
+ * predefined ids. A user-upload hash has no alias in this list — callers that
  * have the row use `modelLookupIdsForRow`.
  */
 export function modelStorageLookupIds(id: string): string[] {
   const canonical = canonicalModelId(id);
-  const aliases = Object.keys(LEGACY_CATALOG_IDS).filter(
-    legacy => LEGACY_CATALOG_IDS[legacy] === canonical && legacy !== canonical
+  const aliases = Object.keys(LEGACY_PREDEFINED_IDS).filter(
+    legacy => LEGACY_PREDEFINED_IDS[legacy] === canonical && legacy !== canonical
   );
   return [canonical, ...aliases];
 }
 
 /**
- * Storage keys for one library row: current id, then every older key that
+ * Storage keys for one library row: canonical id, then every legacy key that
  * may still hold its bytes or analysis.
  */
 export function modelLookupIdsForRow(row: StoredModelMetadata): string[] {
@@ -124,23 +127,23 @@ export function modelLookupIdsForRow(row: StoredModelMetadata): string[] {
   return ids;
 }
 
-/** Filesystem-safe cache id (`modelCacheIdFromStorageId`). Dots become `_`. */
-export function modelCacheIdFromStorageId(storageId: string): string {
+/** Filesystem-safe disk id. Dots become `_`. */
+export function diskIdFromStorageId(storageId: string): string {
   return storageId.replace(/[^a-zA-Z0-9-_]/g, '_');
 }
 
-/** Disk-cache file stems for a storage id, current first. */
-export function modelDiskCacheLookupIds(storageId: string): string[] {
-  return [...new Set(modelStorageLookupIds(storageId).map(modelCacheIdFromStorageId))];
+/** Disk ids for a storage id, canonical first. */
+export function modelDiskLookupIds(storageId: string): string[] {
+  return [...new Set(modelStorageLookupIds(storageId).map(diskIdFromStorageId))];
 }
 
-/** Disk-cache file stems for a library row, current first. */
-export function modelDiskCacheLookupIdsForRow(row: StoredModelMetadata): string[] {
-  return [...new Set(modelLookupIdsForRow(row).map(modelCacheIdFromStorageId))];
+/** Disk ids for a library row, canonical first. */
+export function modelDiskLookupIdsForRow(row: StoredModelMetadata): string[] {
+  return [...new Set(modelLookupIdsForRow(row).map(diskIdFromStorageId))];
 }
 
 /**
- * Rewrite stored metadata ids to the current form. Catalog aliases become
+ * Rewrite stored metadata ids to the canonical form. Predefined aliases become
  * `name.quant.onnx`; a user row with a hash becomes that hash. Two rows
  * that alias to the same id collapse to the one that still has a hash.
  */

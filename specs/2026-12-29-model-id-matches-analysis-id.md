@@ -1,10 +1,12 @@
 ---
 date: 2026-12-29
-status: shipped
+status: superseded
 scope: ai/models, game-library
 ---
 
 # Library model ids are the analysis keys
+
+Superseded by [Unify model ids](2026-12-31-unify-model-id.md).
 
 Catalog models used storage ids `katago-latest` / `-fp16` / `-quant`, while
 the analyses store and SGF `KA` `mid` used `name.quant.onnx`. User uploads
@@ -39,3 +41,4 @@ and deletes the leftover alias files.
 ## Links
 
 - [Library IndexedDB refactor](2026-12-10-library-db-refactor.md)
+- [Unify model ids](2026-12-31-unify-model-id.md)

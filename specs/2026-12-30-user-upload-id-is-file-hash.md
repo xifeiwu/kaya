@@ -1,10 +1,12 @@
 ---
 date: 2026-12-30
-status: shipped
+status: superseded
 scope: ai/models, game-library
 ---
 
 # User-upload model ids are the file hash
+
+Superseded by [Unify model ids](2026-12-31-unify-model-id.md).
 
 Catalog models already used `name.quant.onnx` as the library id and the
 analysis key. User uploads still used `{displayName}-{hash12}`, so the id
@@ -35,3 +37,4 @@ cache stem as its id.
 ## Links
 
 - [Library model ids are the analysis keys](2026-12-29-model-id-matches-analysis-id.md)
+- [Unify model ids](2026-12-31-unify-model-id.md)

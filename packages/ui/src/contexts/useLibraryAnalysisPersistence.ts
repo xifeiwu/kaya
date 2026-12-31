@@ -204,7 +204,7 @@ export async function analysesFromLegacyKaContents(
   }
   if (current) {
     // The live cache is the current model: drop alias keys so a later save
-    // does not keep both the old `mid` and the storage id.
+    // does not keep both the legacy `mid` and the canonical storage id.
     for (const id of replaceLegacyModelIds) byModel.delete(id);
     byModel.set(current.modelId, current);
   }

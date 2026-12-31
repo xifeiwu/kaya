@@ -5,30 +5,30 @@
 
 import { isTauriApp } from '@kaya/platform';
 import { loadModelData, resolveModelLookupIds } from '../../services/modelStorage';
-import { modelCacheIdFromStorageId } from '../../services/modelIds';
+import { diskIdFromStorageId } from '../../services/modelIds';
 
 export type ModelDataSource = File | ArrayBuffer | string;
 
-export { modelCacheIdFromStorageId };
+export { diskIdFromStorageId };
 
-async function invokeCachedModelPath(cacheId: string): Promise<string | null> {
+async function invokeDiskModelPath(diskId: string): Promise<string | null> {
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<string | null>('onnx_get_cached_model', { modelId: cacheId });
+    return await invoke<string | null>('onnx_get_cached_model', { modelId: diskId });
   } catch {
     return null;
   }
 }
 
-async function diskCacheIdsForStorageId(storageId: string): Promise<string[]> {
-  return [...new Set((await resolveModelLookupIds(storageId)).map(modelCacheIdFromStorageId))];
+async function diskIdsForStorageId(storageId: string): Promise<string[]> {
+  return [...new Set((await resolveModelLookupIds(storageId)).map(diskIdFromStorageId))];
 }
 
-export async function getTauriCachedModelPath(data: ModelDataSource): Promise<string | null> {
+export async function getTauriDiskModelPath(data: ModelDataSource): Promise<string | null> {
   if (!isTauriApp() || typeof data !== 'string') return null;
-  // Current id first, then catalog and user-upload alias stems still on disk.
-  for (const cacheId of await diskCacheIdsForStorageId(data)) {
-    const path = await invokeCachedModelPath(cacheId);
+  // Canonical disk id first, then predefined and user-upload legacy stems still on disk.
+  for (const diskId of await diskIdsForStorageId(data)) {
+    const path = await invokeDiskModelPath(diskId);
     if (path) return path;
   }
   return null;
@@ -36,15 +36,15 @@ export async function getTauriCachedModelPath(data: ModelDataSource): Promise<st
 
 // On Tauri, downloaded models live on disk only; IndexedDB is the fallback
 // for user uploads not yet materialized via `onnx_finish_upload`. See #103.
-async function readFromTauriDiskCache(storageId: string): Promise<ArrayBuffer | null> {
+async function readFromTauriDisk(storageId: string): Promise<ArrayBuffer | null> {
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    for (const cacheId of await diskCacheIdsForStorageId(storageId)) {
+    for (const diskId of await diskIdsForStorageId(storageId)) {
       try {
         // The command answers with raw bytes, an ArrayBuffer here. The other shapes
         // cover Tauri's postMessage IPC fallback.
         const bytes = await invoke<ArrayBuffer | Uint8Array | number[]>('onnx_read_model_bytes', {
-          modelId: cacheId,
+          modelId: diskId,
         });
         if (bytes instanceof ArrayBuffer) return bytes;
         const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -68,7 +68,7 @@ export async function loadModelBuffer(data: ModelDataSource): Promise<ArrayBuffe
   }
   if (typeof data === 'string') {
     if (isTauriApp()) {
-      const fromDisk = await readFromTauriDiskCache(data);
+      const fromDisk = await readFromTauriDisk(data);
       if (fromDisk) return fromDisk;
     }
     const stored = await loadModelData(data);
