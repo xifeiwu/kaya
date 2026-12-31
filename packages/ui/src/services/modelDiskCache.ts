@@ -9,6 +9,13 @@
  */
 
 import { isTauriApp } from '@kaya/platform';
+import {
+  modelCacheIdFromStorageId,
+  modelDiskCacheLookupIds,
+  modelDiskCacheLookupIdsForRow,
+} from './modelIds';
+import { resolveModelLookupIds } from './modelStorage';
+import type { StoredModelMetadata } from './modelStorage';
 
 /** A model file sitting in the desktop app's models directory. */
 export interface DiskCachedModel {
@@ -37,4 +44,91 @@ export async function listDiskCachedModels(): Promise<Map<string, DiskCachedMode
   }
 
   return byId;
+}
+
+function diskCachedModelForLookupIds(
+  diskModels: Map<string, DiskCachedModel>,
+  lookupIds: readonly string[]
+): DiskCachedModel | undefined {
+  for (const cacheId of lookupIds) {
+    const entry = diskModels.get(cacheId);
+    if (entry) return entry;
+  }
+  return undefined;
+}
+
+function claimLookupIds(
+  claimed: Set<string>,
+  diskModels: Map<string, DiskCachedModel>,
+  lookupIds: readonly string[]
+): void {
+  for (const cacheId of lookupIds) {
+    if (diskModels.has(cacheId)) claimed.add(cacheId);
+  }
+}
+
+async function diskLookupIdsForStorageId(storageId: string): Promise<string[]> {
+  return [...new Set((await resolveModelLookupIds(storageId)).map(modelCacheIdFromStorageId))];
+}
+
+/** Disk row for a storage id: current cache stem, then alias stems. */
+export function diskCachedModelForStorageId(
+  diskModels: Map<string, DiskCachedModel>,
+  storageId: string
+): DiskCachedModel | undefined {
+  return diskCachedModelForLookupIds(diskModels, modelDiskCacheLookupIds(storageId));
+}
+
+/** Disk row for a library entry, including user-upload alias stems. */
+export function diskCachedModelForRow(
+  diskModels: Map<string, DiskCachedModel>,
+  row: StoredModelMetadata
+): DiskCachedModel | undefined {
+  return diskCachedModelForLookupIds(diskModels, modelDiskCacheLookupIdsForRow(row));
+}
+
+/** Mark every cache stem that belongs to `storageId` as claimed. */
+export function claimDiskCacheIds(
+  claimed: Set<string>,
+  diskModels: Map<string, DiskCachedModel>,
+  storageId: string
+): void {
+  claimLookupIds(claimed, diskModels, modelDiskCacheLookupIds(storageId));
+}
+
+/** Mark every cache stem that belongs to `row` as claimed. */
+export function claimDiskCacheIdsForRow(
+  claimed: Set<string>,
+  diskModels: Map<string, DiskCachedModel>,
+  row: StoredModelMetadata
+): void {
+  claimLookupIds(claimed, diskModels, modelDiskCacheLookupIdsForRow(row));
+}
+
+/** Delete every on-disk cache file that belongs to `storageId`. */
+export async function deleteDiskCachedModel(storageId: string): Promise<void> {
+  if (!isTauriApp()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    for (const cacheId of await diskLookupIdsForStorageId(storageId)) {
+      await invoke('onnx_delete_cached_model', { modelId: cacheId });
+    }
+  } catch (err) {
+    console.warn('[AI:Download] Failed to delete model from Tauri cache:', err);
+  }
+}
+
+/** After a write under the current id, drop leftover alias files. */
+export async function deleteLegacyDiskCachedModel(storageId: string): Promise<void> {
+  if (!isTauriApp()) return;
+  const [, ...aliases] = await diskLookupIdsForStorageId(storageId);
+  if (aliases.length === 0) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    for (const cacheId of aliases) {
+      await invoke('onnx_delete_cached_model', { modelId: cacheId });
+    }
+  } catch (err) {
+    console.warn('[AI:Download] Failed to delete legacy Tauri cache:', err);
+  }
 }

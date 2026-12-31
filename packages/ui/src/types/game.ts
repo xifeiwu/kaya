@@ -103,7 +103,7 @@ export interface GameSettings {
 
 export interface AIModel extends Pick<
   StoredModelMetadata,
-  'id' | 'name' | 'quantization' | 'date' | 'size'
+  'id' | 'name' | 'quantization' | 'date' | 'size' | 'hash' | 'displayName' | 'isUserModel'
 > {
   /**
    * Model payload or a lazy-load key:

@@ -6,19 +6,29 @@ import { ANALYSIS_ENGINE_VERSION, type AnalysisResult } from '@kaya/ai-engine';
 import type {
   AnalysisInput,
   AnalysisModelId,
+  AnalysisRecord,
   LibraryItemId,
   LibraryStorage,
 } from '@kaya/game-library';
 import type { GameTree } from '@kaya/gametree';
 import { analysisCacheKeyAt, reconstructAnalysisState, type BoardDimensions } from './gameCache';
 import type { ModelQuantization } from '../services/modelStorage';
+import {
+  canonicalModelId,
+  catalogModelId,
+  isUserUploadHashId,
+  legacyUserUploadId,
+  modelStorageLookupIds,
+} from '../services/modelIds';
 import type { SGFProperty } from '../types/game';
 import { hashLibraryPositionKey } from './librarySgfPositionHash';
 import { analysisFromKayaData, toKayaAnalysisData } from './sgfAnalysis';
 
 /**
- * Stable analyses-store / KA `mid` id for a network + precision.
- * Matches the on-disk ONNX filename shape.
+ * Previous analyses-store / KA `mid` for a network + precision.
+ * Catalog rows use the same string as the library id; user uploads used
+ * this filename shape, then `{displayName}-{hash12}`, before the id became
+ * the file hash.
  */
 function analysisModelId(
   name: string,
@@ -57,9 +67,10 @@ export async function analysisCacheToInput(
 }
 
 /**
- * Fill the live cache from the analyses store for `modelId` only (strict
- * match), walking the tree to match each node's position hash. Missing row →
- * nothing added. Returns how many positions were filled.
+ * Fill the live cache from the analyses store for `modelId` (and any alias
+ * keys), walking the tree to match each node's position hash. Missing rows
+ * add nothing. When several keys have a row, the first id wins on a shared
+ * position. Returns how many positions were filled.
  *
  * `isStale`: the caller has moved on (model switch superseded, another file
  * opened). Checked after the last await, so a stale hydrate writes nothing.
@@ -67,24 +78,32 @@ export async function analysisCacheToInput(
 export async function hydrateAnalysisCacheForModel(
   storage: Pick<LibraryStorage, 'getAnalysis'>,
   fileId: LibraryItemId,
-  modelId: AnalysisModelId,
+  modelId: AnalysisModelId | readonly AnalysisModelId[],
   tree: GameTree<SGFProperty>,
   cache: Map<string, AnalysisResult>,
   dimensions: BoardDimensions,
   komi: number,
   isStale?: () => boolean
 ): Promise<number> {
-  const record = await storage.getAnalysis(fileId, modelId);
-  if (!record || Object.keys(record.results).length === 0) return 0;
+  const keys = typeof modelId === 'string' ? [modelId] : [...modelId];
+  const records: AnalysisRecord[] = [];
+  for (const key of keys) {
+    const record = await storage.getAnalysis(fileId, key);
+    if (record && Object.keys(record.results).length > 0) records.push(record);
+  }
+  if (records.length === 0) return 0;
   if (isStale?.()) return 0;
 
   const found = new Map<string, AnalysisResult>();
-  for (const node of tree.listNodes()) {
-    const key = analysisCacheKeyAt(tree, node.id, dimensions, komi);
-    const row = record.results[await hashLibraryPositionKey(key)];
-    if (!row) continue;
-    const state = reconstructAnalysisState(tree, node.id, dimensions);
-    found.set(key, analysisFromKayaData(row, state.nextToPlay));
+  // Later keys are aliases: apply them first so the current id wins.
+  for (const record of records.reverse()) {
+    for (const node of tree.listNodes()) {
+      const key = analysisCacheKeyAt(tree, node.id, dimensions, komi);
+      const row = record.results[await hashLibraryPositionKey(key)];
+      if (!row) continue;
+      const state = reconstructAnalysisState(tree, node.id, dimensions);
+      found.set(key, analysisFromKayaData(row, state.nextToPlay));
+    }
   }
   if (isStale?.()) return 0;
   for (const [key, analysis] of found) cache.set(key, analysis);
@@ -110,10 +129,65 @@ export async function copyAnalysesForFile(
 }
 
 /** `null` when no network name is available — never invent a store key. */
-export function resolveAnalysisModelId(options: {
+function resolveAnalysisModelId(options: {
   name?: string | null;
   quantization?: ModelQuantization | string | null;
 }): AnalysisModelId | null {
   if (!options.name) return null;
   return analysisModelId(options.name, options.quantization);
+}
+
+/**
+ * Analyses-store keys for the selected library model: the current storage
+ * id, then catalog aliases, a previous user-upload `{displayName}-{hash12}`
+ * key, and the pre-id `name.quant.onnx` filename mid.
+ */
+export function analysisModelLookupIds(model: {
+  id: string;
+  name?: string | null;
+  quantization?: ModelQuantization | string | null;
+  hash?: string | null;
+  displayName?: string | null;
+  isUserModel?: boolean;
+}): AnalysisModelId[] {
+  const ids: AnalysisModelId[] = [];
+  const add = (id: AnalysisModelId | null | undefined) => {
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  // Catalog rows also store a file hash; that hash is not the analysis key.
+  if (model.isUserModel || isUserUploadHashId(model.id)) {
+    const userHash = model.hash ?? (isUserUploadHashId(model.id) ? model.id : null);
+    add(userHash);
+    add(model.id);
+    if (userHash && model.displayName) add(legacyUserUploadId(model.displayName, userHash));
+  } else {
+    add(canonicalModelId(model.id));
+    for (const alias of modelStorageLookupIds(model.id)) add(alias);
+  }
+  add(resolveAnalysisModelId({ name: model.name, quantization: model.quantization }));
+  return ids;
+}
+
+/**
+ * Alias analysis keys that a save may drop. A catalog id is never dropped:
+ * uploading the catalog ONNX as a custom model used to share that `mid`.
+ */
+export function legacyAnalysisModelIds(model: {
+  id: string;
+  name?: string | null;
+  quantization?: ModelQuantization | string | null;
+  hash?: string | null;
+  displayName?: string | null;
+  isUserModel?: boolean;
+}): AnalysisModelId[] {
+  const current =
+    model.isUserModel && model.hash
+      ? model.hash
+      : isUserUploadHashId(model.id)
+        ? model.id
+        : canonicalModelId(model.id);
+  const catalogIds = new Set(
+    (['fp32', 'fp16', 'uint8'] as const).map(quantization => catalogModelId(quantization))
+  );
+  return analysisModelLookupIds(model).filter(id => id !== current && !catalogIds.has(id));
 }

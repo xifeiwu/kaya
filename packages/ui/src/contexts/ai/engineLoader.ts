@@ -4,24 +4,34 @@
  */
 
 import { isTauriApp } from '@kaya/platform';
-import { loadModelData } from '../../services/modelStorage';
+import { loadModelData, resolveModelLookupIds } from '../../services/modelStorage';
+import { modelCacheIdFromStorageId } from '../../services/modelIds';
 
 export type ModelDataSource = File | ArrayBuffer | string;
 
-export function modelCacheIdFromStorageId(storageId: string): string {
-  return storageId.replace(/[^a-zA-Z0-9-_]/g, '_');
+export { modelCacheIdFromStorageId };
+
+async function invokeCachedModelPath(cacheId: string): Promise<string | null> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<string | null>('onnx_get_cached_model', { modelId: cacheId });
+  } catch {
+    return null;
+  }
+}
+
+async function diskCacheIdsForStorageId(storageId: string): Promise<string[]> {
+  return [...new Set((await resolveModelLookupIds(storageId)).map(modelCacheIdFromStorageId))];
 }
 
 export async function getTauriCachedModelPath(data: ModelDataSource): Promise<string | null> {
   if (!isTauriApp() || typeof data !== 'string') return null;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<string | null>('onnx_get_cached_model', {
-      modelId: modelCacheIdFromStorageId(data),
-    });
-  } catch {
-    return null;
+  // Current id first, then catalog and user-upload alias stems still on disk.
+  for (const cacheId of await diskCacheIdsForStorageId(data)) {
+    const path = await invokeCachedModelPath(cacheId);
+    if (path) return path;
   }
+  return null;
 }
 
 // On Tauri, downloaded models live on disk only; IndexedDB is the fallback
@@ -29,14 +39,21 @@ export async function getTauriCachedModelPath(data: ModelDataSource): Promise<st
 async function readFromTauriDiskCache(storageId: string): Promise<ArrayBuffer | null> {
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    // The command answers with raw bytes, an ArrayBuffer here. The other shapes
-    // cover Tauri's postMessage IPC fallback.
-    const bytes = await invoke<ArrayBuffer | Uint8Array | number[]>('onnx_read_model_bytes', {
-      modelId: modelCacheIdFromStorageId(storageId),
-    });
-    if (bytes instanceof ArrayBuffer) return bytes;
-    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer;
+    for (const cacheId of await diskCacheIdsForStorageId(storageId)) {
+      try {
+        // The command answers with raw bytes, an ArrayBuffer here. The other shapes
+        // cover Tauri's postMessage IPC fallback.
+        const bytes = await invoke<ArrayBuffer | Uint8Array | number[]>('onnx_read_model_bytes', {
+          modelId: cacheId,
+        });
+        if (bytes instanceof ArrayBuffer) return bytes;
+        const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer;
+      } catch {
+        // Miss on this stem: try the next alias.
+      }
+    }
+    return null;
   } catch {
     return null;
   }

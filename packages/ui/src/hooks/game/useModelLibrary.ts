@@ -2,9 +2,9 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   saveModelData,
   deleteModelData,
+  deleteLegacyModelData,
   loadModelLibrary,
   saveModelLibrary,
-  loadSelectedModelId,
   saveSelectedModelId,
   getStoredModelIds,
   parseModelFilename,
@@ -13,9 +13,23 @@ import {
 } from '../../services/modelStorage';
 import { type AIModel, type AIModelEntry } from '../../types/game';
 import { isTauriApp } from '@kaya/platform';
-import { modelCacheIdFromStorageId } from '../../contexts/ai/engineLoader';
-import { listDiskCachedModels, type DiskCachedModel } from '../../services/modelDiskCache';
-import { PREDEFINED_MODELS } from './ai-analysis-types';
+import {
+  canonicalLibraryModelId,
+  canonicalizeStoredLibrary,
+  modelCacheIdFromStorageId,
+  modelLookupIdsForRow,
+} from '../../services/modelIds';
+import {
+  deleteDiskCachedModel,
+  deleteLegacyDiskCachedModel,
+  diskCachedModelForRow,
+  listDiskCachedModels,
+} from '../../services/modelDiskCache';
+import { loadModelLibraryState } from './loadModelLibraryState';
+
+function storedHasLookupIds(storedIds: string[], lookupIds: readonly string[]): boolean {
+  return lookupIds.some(key => storedIds.includes(key));
+}
 
 export function useModelLibrary() {
   // The selected library model, as the engine reads it. Always derived from
@@ -39,94 +53,9 @@ export function useModelLibrary() {
   useEffect(() => {
     const initModelLibrary = async () => {
       try {
-        // Load stored model metadata
-        const storedMetadata = await loadModelLibrary();
-        const storedIds = await getStoredModelIds();
-        const savedSelectedId = await loadSelectedModelId();
-        const diskModels = await listDiskCachedModels();
-
-        // Disk entries claimed by a known model; whatever is left over is a
-        // model whose IndexedDB metadata is gone but whose bytes are still here.
-        const claimedDiskIds = new Set<string>();
-        const onDisk = (id: string): DiskCachedModel | undefined => {
-          const cacheId = modelCacheIdFromStorageId(id);
-          const entry = diskModels.get(cacheId);
-          if (entry) claimedDiskIds.add(cacheId);
-          return entry;
-        };
-
-        // Build library from predefined models + stored user models
-        const library: AIModelEntry[] = [];
-
-        // Add predefined models
-        for (const preset of PREDEFINED_MODELS) {
-          const storedMeta = storedMetadata.find(m => m.id === preset.id);
-          const disk = onDisk(preset.id);
-          const isDownloaded = storedIds.includes(preset.id) || disk !== undefined;
-
-          library.push({
-            ...preset,
-            isDownloaded,
-            size: storedMeta?.size ?? disk?.size,
-            date: storedMeta?.date ?? disk?.modified,
-            hash: storedMeta?.hash,
-          });
-        }
-
-        // Add user-uploaded models
-        const userModels = storedMetadata.filter(m => m.isUserModel);
-        for (const userModel of userModels) {
-          const disk = onDisk(userModel.id);
-          const isDownloaded = storedIds.includes(userModel.id) || disk !== undefined;
-          if (isDownloaded) {
-            library.push({
-              ...userModel,
-              // A row saved before displayName existed kept the whole filename in `name`.
-              ...(userModel.displayName ? {} : parseModelFilename(userModel.name)),
-              size: userModel.size ?? disk?.size,
-              date: userModel.date ?? disk?.modified,
-              isDownloaded: true,
-              isUserModel: true,
-            });
-          }
-        }
-
-        // Recover models that only exist on disk. Their cache ID is all we
-        // have left of the original name, so it doubles as the display name.
-        for (const [cacheId, disk] of diskModels) {
-          if (claimedDiskIds.has(cacheId)) continue;
-          library.push({
-            id: cacheId,
-            name: cacheId,
-            displayName: cacheId,
-            description: '',
-            size: disk.size,
-            date: disk.modified,
-            isDownloaded: true,
-            isUserModel: true,
-          });
-        }
-
+        const { library, selectedId } = await loadModelLibraryState();
         setModelLibrary(library);
-
-        // Set selected model. Migrate legacy 'katago-strongest-*' IDs to
-        // their 'katago-latest-*' equivalents — the strongest model was
-        // dropped from the lineup at refactor 2026-05-04.
-        const migratedId = savedSelectedId?.replace(/^katago-strongest/, 'katago-latest') ?? null;
-        if (migratedId && library.some(m => m.id === migratedId && m.isDownloaded)) {
-          setSelectedModelIdState(migratedId);
-          if (migratedId !== savedSelectedId) {
-            await saveSelectedModelId(migratedId);
-          }
-        } else {
-          // Default to the first downloaded model.
-          const defaultModel = library.find(m => m.isDownloaded);
-          if (defaultModel) {
-            setSelectedModelIdState(defaultModel.id);
-            await saveSelectedModelId(defaultModel.id);
-          }
-        }
-
+        if (selectedId) setSelectedModelIdState(selectedId);
         setIsModelLoaded(true);
       } catch (err) {
         console.error('[AI:Download] Failed to initialize model library:', err);
@@ -134,7 +63,7 @@ export function useModelLibrary() {
       }
     };
 
-    initModelLibrary();
+    void initModelLibrary();
   }, []);
 
   // Sync customAIModel metadata with selectedModelId for backward compatibility
@@ -153,9 +82,12 @@ export function useModelLibrary() {
         data: selectedModelId,
         id: model.id,
         name: model.name,
+        displayName: model.displayName,
         quantization: model.quantization,
         size: model.size,
         date: model.date,
+        hash: model.hash,
+        isUserModel: model.isUserModel,
       });
     } else {
       setCustomAIModel(null);
@@ -211,6 +143,7 @@ export function useModelLibrary() {
             );
             downloadedSize = cacheResult.size;
             hash = cacheResult.hash;
+            await deleteLegacyDiskCachedModel(id);
           } finally {
             unlisten();
           }
@@ -263,11 +196,12 @@ export function useModelLibrary() {
 
           hash = await sha256Base64Url(buffer);
           await saveModelData(id, buffer);
+          await deleteLegacyModelData(id);
           downloadedSize = buffer.byteLength;
         }
 
         // Update metadata (size comes from disk on Tauri, from buffer on web)
-        const storedMetadata = await loadModelLibrary();
+        const storedMetadata = canonicalizeStoredLibrary(await loadModelLibrary()).rows;
         const newMetadata: StoredModelMetadata = {
           id,
           name: model.name,
@@ -329,28 +263,14 @@ export function useModelLibrary() {
       try {
         // Delete data from IndexedDB storage (browser local storage)
         await deleteModelData(id);
-
-        // If running in Tauri, also delete from the native cache directory
-        if (isTauriApp()) {
-          try {
-            const w = window as any;
-            const invoke = w.__TAURI__?.core?.invoke || w.__TAURI_INTERNALS__?.invoke;
-
-            if (typeof invoke === 'function') {
-              await invoke('onnx_delete_cached_model', {
-                modelId: modelCacheIdFromStorageId(id),
-              });
-            }
-          } catch (tauriErr) {
-            console.warn('[AI:Download] Failed to delete model from Tauri cache:', tauriErr);
-          }
-        }
+        await deleteDiskCachedModel(id);
 
         // The stored row describes the bytes that are now gone (size, date,
         // hash), so it goes for a catalog model too: a hash left behind would
         // make a later upload of the same file select a model that is not there.
-        const storedMetadata = await loadModelLibrary();
-        await saveModelLibrary(storedMetadata.filter(m => m.id !== id));
+        const storedMetadata = canonicalizeStoredLibrary(await loadModelLibrary()).rows;
+        const deletedId = canonicalLibraryModelId(id, storedMetadata);
+        await saveModelLibrary(storedMetadata.filter(m => m.id !== deletedId));
 
         const model = modelLibrary.find(m => m.id === id);
         if (model?.isUserModel) {
@@ -399,25 +319,28 @@ export function useModelLibrary() {
       }
 
       try {
-        const [storedMetadata, storedIds, diskModels] = await Promise.all([
+        const [loadedMetadata, storedIds, diskModels] = await Promise.all([
           loadModelLibrary(),
           getStoredModelIds(),
           listDiskCachedModels(),
         ]);
+        const storedMetadata = canonicalizeStoredLibrary(loadedMetadata).rows;
         // A stored row can outlive its bytes (the browser evicted them, the
         // file left the models directory). Only a row that still has its bytes
         // is the copy already stored; `initModelLibrary` applies the same test.
-        const hasBytes = (id: string) =>
-          storedIds.includes(id) || diskModels.has(modelCacheIdFromStorageId(id));
-        const existing = storedMetadata.find(m => m.hash === hash && hasBytes(m.id));
+        const hasBytes = (row: StoredModelMetadata) =>
+          storedHasLookupIds(storedIds, modelLookupIdsForRow(row)) ||
+          diskCachedModelForRow(diskModels, row) !== undefined;
+        const existing = storedMetadata.find(m => m.hash === hash && hasBytes(m));
         if (existing) {
-          setSelectedModelIdState(existing.id);
-          await saveSelectedModelId(existing.id);
+          const selectedId = canonicalLibraryModelId(existing.id, storedMetadata);
+          setSelectedModelIdState(selectedId);
+          await saveSelectedModelId(selectedId);
           return;
         }
 
         const parsed = parseModelFilename(file.name);
-        const id = `${parsed.displayName}-${hash.slice(0, 12)}`;
+        const id = hash;
 
         await saveModelData(id, buffer);
 
@@ -432,7 +355,10 @@ export function useModelLibrary() {
           hash,
         };
         // Replace a row left under the same id by bytes that are gone.
-        await saveModelLibrary([...storedMetadata.filter(m => m.id !== id), newMetadata]);
+        await saveModelLibrary([
+          ...storedMetadata.filter(m => m.id !== id && m.hash !== hash),
+          newMetadata,
+        ]);
 
         const newEntry: AIModelEntry = {
           ...newMetadata,

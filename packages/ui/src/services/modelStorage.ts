@@ -7,6 +7,13 @@
  * - metadata store: Model metadata and library state
  */
 
+import {
+  canonicalModelId,
+  findStoredModel,
+  modelLookupIdsForRow,
+  modelStorageLookupIds,
+} from './modelIds';
+
 const DB_NAME = 'KayaDB';
 const MODELS_STORE = 'models';
 const METADATA_STORE = 'model_metadata';
@@ -49,6 +56,12 @@ export async function sha256Base64Url(buffer: ArrayBuffer): Promise<string> {
 }
 
 export interface StoredModelMetadata {
+  /**
+   * Library storage id. Catalog rows use `{name}.{quantization}.onnx`.
+   * User uploads use the file SHA-256 (`hash`). Older catalog installs may
+   * still have `katago-latest*` keys; older uploads may still have
+   * `{displayName}-{hash12}`. Readers go through the lookup helpers.
+   */
   id: string;
   /**
    * KataGo network name (`kata1-…` on katagotraining.org), or the filename
@@ -115,10 +128,7 @@ export async function saveModelData(id: string, data: ArrayBuffer): Promise<void
   });
 }
 
-/**
- * Load model data from IndexedDB
- */
-export async function loadModelData(id: string): Promise<ArrayBuffer | null> {
+async function loadModelDataExact(id: string): Promise<ArrayBuffer | null> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(MODELS_STORE, 'readonly');
@@ -131,9 +141,28 @@ export async function loadModelData(id: string): Promise<ArrayBuffer | null> {
 }
 
 /**
- * Delete model data from IndexedDB
+ * Storage keys for `id`: the matching library row's current id and aliases,
+ * or the catalog aliases when metadata has no such row.
  */
-export async function deleteModelData(id: string): Promise<void> {
+export async function resolveModelLookupIds(id: string): Promise<string[]> {
+  const row = findStoredModel(await loadModelLibrary(), id);
+  return row ? modelLookupIdsForRow(row) : modelStorageLookupIds(id);
+}
+
+/**
+ * Load model data from IndexedDB. Tries the current id, then aliases, so a
+ * download stored under `katago-latest-*` or an upload stored under
+ * `{displayName}-{hash12}` still loads.
+ */
+export async function loadModelData(id: string): Promise<ArrayBuffer | null> {
+  for (const key of await resolveModelLookupIds(id)) {
+    const data = await loadModelDataExact(key);
+    if (data) return data;
+  }
+  return null;
+}
+
+async function deleteModelDataExact(id: string): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(MODELS_STORE, 'readwrite');
@@ -143,6 +172,23 @@ export async function deleteModelData(id: string): Promise<void> {
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve();
   });
+}
+
+/**
+ * Delete model data from IndexedDB, including catalog and user-upload aliases.
+ */
+export async function deleteModelData(id: string): Promise<void> {
+  for (const key of await resolveModelLookupIds(id)) {
+    await deleteModelDataExact(key);
+  }
+}
+
+/** Drop only the alias keys for `id`, leaving the current key. */
+export async function deleteLegacyModelData(id: string): Promise<void> {
+  const [, ...aliases] = await resolveModelLookupIds(id);
+  for (const key of aliases) {
+    await deleteModelDataExact(key);
+  }
 }
 
 /**
@@ -183,7 +229,10 @@ export async function saveSelectedModelId(id: string | null): Promise<void> {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(METADATA_STORE, 'readwrite');
     const store = transaction.objectStore(METADATA_STORE);
-    const request = id ? store.put(id, SELECTED_MODEL_KEY) : store.delete(SELECTED_MODEL_KEY);
+    const canonical = id ? canonicalModelId(id) : null;
+    const request = canonical
+      ? store.put(canonical, SELECTED_MODEL_KEY)
+      : store.delete(SELECTED_MODEL_KEY);
 
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve();
@@ -201,7 +250,10 @@ export async function loadSelectedModelId(): Promise<string | null> {
     const request = store.get(SELECTED_MODEL_KEY);
 
     request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result || null);
+    request.onsuccess = () => {
+      const id = request.result as string | undefined;
+      resolve(id ? canonicalModelId(id) : null);
+    };
   });
 }
 
